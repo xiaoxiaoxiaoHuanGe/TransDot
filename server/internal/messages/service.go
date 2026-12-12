@@ -218,7 +218,7 @@ func (s *Service) Delete(ctx context.Context, messageID string) error {
 }
 
 func (s *Service) Search(ctx context.Context, queryText string) ([]Message, error) {
-	matchQuery, err := buildMatchQuery(queryText)
+	hits, args, err := searchHits(queryText)
 	if err != nil {
 		return nil, err
 	}
@@ -227,14 +227,14 @@ func (s *Service) Search(ctx context.Context, queryText string) ([]Message, erro
 		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
 		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
 		       f.expires_at, f.expired_reason, f.thumbnail_key
-		FROM message_search_fts
-		JOIN messages m ON m.id = message_search_fts.message_id
+		FROM (`+hits+`) AS hits
+		JOIN messages m ON m.id = hits.message_id
 		JOIN devices d ON d.id = m.source_device_id
 		LEFT JOIN files f ON f.message_id = m.id
-		WHERE message_search_fts MATCH ? AND m.deleted_at IS NULL AND `+visibility(ctx)+`
-		ORDER BY bm25(message_search_fts), m.created_at DESC, m.id DESC
+		WHERE m.deleted_at IS NULL AND `+visibility(ctx)+`
+		ORDER BY hits.score, m.created_at DESC, m.id DESC
 		LIMIT 50
-	`, matchQuery)
+	`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search messages: %w", err)
 	}
@@ -431,28 +431,46 @@ func decodeCursor(value string) (cursorPayload, error) {
 	return cursor, nil
 }
 
-func buildMatchQuery(value string) (string, error) {
+func searchHits(value string) (string, []any, error) {
 	value = strings.TrimSpace(value)
 	if value == "" || len([]byte(value)) > 1024 || !utf8.ValidString(value) {
-		return "", ErrInvalidSearch
+		return "", nil, ErrInvalidSearch
 	}
-	var normalized strings.Builder
-	for _, character := range value {
-		if unicode.IsLetter(character) || unicode.IsDigit(character) {
-			normalized.WriteRune(character)
+	terms := strings.FieldsFunc(value, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	if len(terms) == 0 {
+		return "", nil, ErrInvalidSearch
+	}
+	const prefixHits = `SELECT message_id, bm25(message_search_fts) AS score
+		FROM message_search_fts WHERE message_search_fts MATCH ?`
+	var prefixes, nonHan, conditions []string
+	var fragments []any
+	for _, term := range terms {
+		quoted := `"` + term + `"*`
+		prefixes = append(prefixes, quoted)
+		if strings.ContainsFunc(term, func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
+			conditions = append(conditions, "(instr(text_content, ?) > 0 OR instr(original_filename, ?) > 0)")
+			fragments = append(fragments, term, term)
 		} else {
-			normalized.WriteByte(' ')
+			nonHan = append(nonHan, quoted)
 		}
 	}
-	terms := strings.Fields(normalized.String())
-	if len(terms) == 0 {
-		return "", ErrInvalidSearch
+	args := []any{strings.Join(prefixes, " AND ")}
+	if len(fragments) == 0 {
+		return prefixHits, args, nil
 	}
-	quoted := make([]string, 0, len(terms))
-	for _, term := range terms {
-		quoted = append(quoted, `"`+term+`"*`)
+	// unicode61 groups adjacent Han characters into a single token. Keep
+	// non-Han terms on the index and scan only for the Han fragments.
+	if len(nonHan) > 0 {
+		conditions = append(conditions, "message_search_fts MATCH ?")
+		fragments = append(fragments, strings.Join(nonHan, " AND "))
 	}
-	return strings.Join(quoted, " AND "), nil
+	// FTS5 BM25 scores are negative. Preserve their order, then show extra
+	// substring hits by recency, counting each message only once.
+	return `SELECT message_id, min(score) AS score FROM (
+		` + prefixHits + `
+		UNION ALL
+		SELECT message_id, 0 FROM message_search_fts WHERE ` + strings.Join(conditions, " AND ") + `
+	) GROUP BY message_id`, append(args, fragments...), nil
 }
 
 func formatTime(value time.Time) string {

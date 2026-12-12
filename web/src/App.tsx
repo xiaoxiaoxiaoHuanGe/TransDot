@@ -1,5 +1,6 @@
 import { ThemeSwitch } from './ThemeSwitch'
-import { ChangeEvent, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ActionMenu, CopyButton, Glyph, SearchExcerpt } from './TimelineTools'
+import { ChangeEvent, ClipboardEvent, DragEvent, FormEvent, Fragment, KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { LanTransferView } from './lan/LanTransferView'
 import { instanceHostLabel, pairingTransportGuidance, parseRetryAfterSeconds, unauthenticatedFlow } from './pairingPolicy'
@@ -655,7 +656,12 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   const [deviceNameOpen, setDeviceNameOpen] = useState(false)
   const [deviceNameDraft, setDeviceNameDraft] = useState(authSession.display_name?.trim() || defaultDeviceName)
   const [savingDeviceName, setSavingDeviceName] = useState(false)
-  const [attachmentOpen, setAttachmentOpen] = useState(false)
+  const [inContext, setInContext] = useState(false)
+  const [searched, setSearched] = useState(false)
+  const [searchError, setSearchError] = useState('')
+  const searchRevision = useRef(0)
+  const searchToggle = useRef<HTMLButtonElement>(null)
+  const composerInput = useRef<HTMLTextAreaElement>(null)
   const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([])
   const [pasteDuplicates, setPasteDuplicates] = useState<{ fresh: File[], repeated: File[] } | null>(null)
   const [downloadSelectionOpen, setDownloadSelectionOpen] = useState(false)
@@ -851,6 +857,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
       const newMessages = page.messages.filter((message) => !knownMessageIDsRef.current.has(message.id))
       knownMessageIDsRef.current = new Set(page.messages.map((message) => message.id))
       setMessages(page.messages)
+      setInContext(false)
       setNextBefore(page.next_before || '')
       setErrorMessage('')
       initialSyncCompleteRef.current = true
@@ -998,6 +1005,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     if (!draft.trim() || sending || byteLength > 100 * 1024) return
     const epoch = accessEpoch.current
     setSending(true)
+    if (!editing) setDraft('')
     setErrorMessage('')
     try {
       const created = await request<TimelineMessage>(editing ? `/api/v1/messages/${encodeURIComponent(editing.id)}` : '/api/v1/messages/text', {
@@ -1013,11 +1021,18 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
         setDraft(savedDraft.current)
       } else {
         acceptCreatedMessage(created)
-        setDraft('')
       }
     } catch (error) {
       if (!handleAuthError(error)) {
-        setErrorMessage(error instanceof Error ? error.message : '发送失败。')
+        const reason = error instanceof Error ? error.message : '发送失败。'
+        if (!editing) {
+          const restore = (next: string) => next ? `${draft}\n${next}` : draft
+          if (editingRef.current) savedDraft.current = restore(savedDraft.current)
+          else setDraft(restore)
+          setErrorMessage(`${reason} 未发送的文字已放回草稿，请检查后重试。`)
+        } else {
+          setErrorMessage(reason)
+        }
         if (editing && error instanceof ApiError && error.code === 'MESSAGE_CONFLICT') {
           void request<{ messages: TimelineMessage[] }>(`/api/v1/messages/${encodeURIComponent(editing.id)}/context`)
             .then((response) => { if (epoch === accessEpoch.current) setMessages((current) => mergeMessages(current, response.messages)) })
@@ -1030,6 +1045,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   }
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
       void sendMessage()
@@ -1079,12 +1095,14 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
       .map((message) => message.type === 'text' ? message.text_content || '' : message.file?.original_filename)
       .filter((item): item is string => Boolean(item))
       .join('\n')
-    if (!value) return
+    if (!value) return false
     try {
       await copyTextToClipboard(value)
-      setActionNotice(targets.length > 1 ? `已复制 ${targets.length} 个文件名` : '已复制')
+      setActionNotice(targets[0].type === 'text' ? '已复制' : targets.length > 1 ? `已复制 ${targets.length} 个文件名` : '已复制文件名')
+      return true
     } catch {
       setErrorMessage('复制失败，请检查浏览器剪贴板权限。')
+      return false
     }
   }
 
@@ -1092,15 +1110,18 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     event.preventDefault()
     if (!searchQuery.trim() || searching) return
     const epoch = accessEpoch.current
+    const revision = ++searchRevision.current
     setSearching(true)
+    setSearchError('')
     try {
       const response = await request<{ results: TimelineMessage[] }>(`/api/v1/search?q=${encodeURIComponent(searchQuery)}`)
-      if (epoch !== accessEpoch.current) return
+      if (epoch !== accessEpoch.current || revision !== searchRevision.current) return
       setSearchResults(response.results)
+      setSearched(true)
     } catch (error) {
-      if (!handleAuthError(error)) setErrorMessage(error instanceof Error ? error.message : '搜索失败。')
+      if (!handleAuthError(error) && revision === searchRevision.current) setSearchError(error instanceof Error ? error.message : '搜索失败。')
     } finally {
-      setSearching(false)
+      if (revision === searchRevision.current) setSearching(false)
     }
   }
 
@@ -1113,11 +1134,12 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
       if (epoch !== accessEpoch.current) return
       knownMessageIDsRef.current = new Set(response.messages.map((message) => message.id))
       setMessages(response.messages)
+      setInContext(true)
       setNextBefore('')
       setHighlightedID(response.target_message_id)
       setSearchOpen(false)
     } catch (error) {
-      if (!handleAuthError(error)) setErrorMessage(error instanceof Error ? error.message : '无法定位消息。')
+      if (!handleAuthError(error)) setSearchError(error instanceof Error ? error.message : '无法定位消息。')
     }
   }
 
@@ -1222,7 +1244,6 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
       setErrorMessage('单批文件不能超过 500 MB。')
       return
     }
-    setAttachmentOpen(false)
     setErrorMessage('')
     files.forEach(registerFileFingerprint)
     try {
@@ -1332,6 +1353,30 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
 
   const groupedMessages = useMemo(() => groupTimelineMessages(messages), [messages])
 
+  useLayoutEffect(() => {
+    const input = composerInput.current
+    if (!input) return
+    input.style.height = 'auto'
+    input.style.height = input.scrollHeight + 'px'
+  }, [draft, lanOpen])
+
+  useEffect(() => {
+    if (lanOpen || viewer || deleteTargets.length || pasteDuplicates || deviceNameOpen) return
+    const handleKey = (event: globalThis.KeyboardEvent) => {
+      if (event.isComposing) return
+      if (event.key === 'Escape' && searchOpen) {
+        setSearchOpen(false)
+        searchToggle.current?.focus()
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !selecting && !downloadSelectionOpen) {
+        event.preventDefault()
+        setSearchOpen(true)
+      }
+    }
+    document.addEventListener('keydown', handleKey)
+    return () => document.removeEventListener('keydown', handleKey)
+  }, [lanOpen, viewer, deleteTargets, pasteDuplicates, deviceNameOpen, searchOpen, selecting, downloadSelectionOpen])
+
   if (lanOpen) return <LanTransferView onBack={() => setLanOpen(false)} />
 
   return (
@@ -1343,25 +1388,12 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
       onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false) }}
       onDrop={handleDrop}
     >
-      <header className="timeline-topbar">
+      <header className={`timeline-topbar${selecting || downloadSelectionOpen ? ' is-selecting' : ''}`}>
         <Brand connection={connection} />
-        <div className="timeline-preferences">
-          <button className="batch-action device-name-command" type="button" onClick={() => setDeviceNameOpen(true)}>
-            本设备：{currentDeviceName}
-          </button>
-          <ThemeSwitch />
-        </div>
+        {temporary && <span className="temporary-access">临时授权 · {new Date(expiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 到期</span>}
         <div className="timeline-actions">
-          {temporary ? (
-            <span className="temporary-access">临时授权 · {new Date(expiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 到期</span>
-          ) : (
-            <button className="batch-action" type="button" onClick={onRebindPhone}>重新绑定手机</button>
-          )}
-          <button className="batch-action lan-mode-command" type="button" onClick={() => setLanOpen(true)}>
-            <LanTransferIcon /><span>局域网快传</span>
-          </button>
           {selecting ? <>
-            <button className="batch-action" type="button" title="仅选择当前已加载的消息" onClick={() => setSelectedIDs(selectedIDs.size === messages.length ? new Set() : new Set(messages.map((message) => message.id)))}>全选已加载 / 取消</button>
+            <button className="batch-action" type="button" disabled={!messages.length} title="仅选择当前已加载的消息" onClick={() => setSelectedIDs(selectedIDs.size === messages.length ? new Set() : new Set(messages.map((message) => message.id)))}>{selectedIDs.size && selectedIDs.size === messages.length ? '取消全选' : '全选已加载'}</button>
             <span className="selection-count">已选 {selectedIDs.size}</span>
             <button className="batch-action" disabled={!selectedIDs.size || deleting} onClick={() => setDeleteTargets(messages.filter((message) => selectedIDs.has(message.id)))}>删除</button>
             <button className="batch-action" onClick={() => { setSelecting(false); setSelectedIDs(new Set()) }}>退出</button>
@@ -1387,11 +1419,20 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
             </>
           ) : (
             <>
-              <button className="batch-action" type="button" onClick={() => setSelecting(true)}>选择消息</button>
-              <button className="batch-action" type="button" disabled={downloadableMessages.length === 0} onClick={() => setDownloadSelectionOpen(true)}>批量下载</button>
-              <button className="icon-button" type="button" onClick={() => setSearchOpen(true)} aria-label="搜索消息">
-                <SearchIcon />
+              <button ref={searchToggle} className="search-command" type="button" onClick={() => setSearchOpen(true)} aria-label="搜索消息" title="搜索消息 (Ctrl+K)" aria-keyshortcuts="Control+k Meta+k">
+                <SearchIcon /><span>搜索消息</span><kbd>Ctrl K</kbd>
               </button>
+              <button className="lan-mode-command" type="button" onClick={() => setLanOpen(true)} aria-label="局域网快传" title="局域网快传">
+                <LanTransferIcon /><span>局域网快传</span>
+              </button>
+              <ActionMenu label="更多操作">
+                <button type="button" title={currentDeviceName} onClick={() => setDeviceNameOpen(true)}><Glyph name="device" /><span>{currentDeviceName}</span><Glyph name="edit" /></button>
+                <div className="theme-row">外观<ThemeSwitch /></div>
+                <hr />
+                <button type="button" onClick={() => setSelecting(true)}><Glyph name="select" />选择消息</button>
+                <button type="button" disabled={!downloadableMessages.length} onClick={() => setDownloadSelectionOpen(true)}><Glyph name="download" />批量下载</button>
+                {!temporary && <button type="button" onClick={onRebindPhone}><Glyph name="phone" />重新绑定手机</button>}
+              </ActionMenu>
             </>
           )}
         </div>
@@ -1409,33 +1450,37 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
             <div className="timeline-placeholder"><span className="spinner" /><p>正在同步时间线</p></div>
           ) : messages.length === 0 && pendingUploads.length === 0 ? (
             <div className="timeline-placeholder timeline-placeholder--empty">
-              <span className="empty-mark">↗</span>
-              <h2>发送第一条内容</h2>
-              <p>输入文字、选择文件，或把文件拖到此处。</p>
+              <span className="empty-mark"><Glyph name="chat" /></span>
+              <h2>发送第一条消息</h2>
+              <p>在下方输入文字，或将图片和文件拖到这里。</p>
             </div>
           ) : (
             <div className="message-stack">
-              {groupedMessages.map((group) => {
+              {groupedMessages.map((group, index) => {
                 const message = group.messages[0]
                 const own = message.source_device_id === authSession.device_id
+                const date = new Date(message.created_at)
+                const startsDay = !index || date.toDateString() !== new Date(groupedMessages[index - 1].messages[0].created_at).toDateString()
                 return (
+                  <Fragment key={group.key}>
+                  {startsDay && <div className="day-divider"><time dateTime={message.created_at}>{dayLabel(date)}</time></div>}
                   <article
-                    id={`message-${message.id}`}
-                    key={group.key}
+                    id={`message-${group.messages.find(item => highlightedID === item.id)?.id ?? message.id}`}
                     className={`message-row ${message.type === 'text' ? 'message-row--text' : ''} ${group.kind === 'images' ? 'message-row--images' : ''} ${own ? 'message-row--own' : ''} ${group.messages.some((item) => highlightedID === item.id) ? 'message-row--highlighted' : ''}`}
                   >
                     <div className="message-meta">
+                      <Glyph name={message.source_device_type === 'android_master' ? 'phone' : 'device'} />
                       <span>{sourceDeviceLabel(message, authSession.device_id)}</span>
-                      <time dateTime={message.created_at}>{formatMessageTime(message.created_at)}{message.edited_at ? " · 已编辑" : ""}</time>
+                      <time dateTime={message.created_at} title={date.toLocaleString('zh-CN')}>{timeOfDay.format(date)}{message.edited_at ? " · 已编辑" : ""}</time>
                     </div>
                     <div className="message-body-line">
                       {selecting && <div className="message-selection" role="group" aria-label="选择消息">{group.messages.map((item) => <label key={item.id}><input type="checkbox" checked={selectedIDs.has(item.id)} onChange={() => toggleSelection(item.id)} /><span className="visually-hidden">{item.file?.original_filename || item.text_content?.slice(0, 30) || "选择这条消息"}</span></label>)}</div>}
                       {!downloadSelectionOpen && !selecting && (
                         <MessageActions
-                          onCopy={() => void copyMessages(group.messages)}
+                          onCopy={() => copyMessages(group.messages)}
                           onDelete={() => setDeleteTargets(group.messages)}
-                          onEdit={message.type === 'text' && editSupported ? () => beginEdit(message) : undefined}
-                          copyLabel={group.messages.length > 1 ? '复制这组文件名' : '复制消息'}
+                          onEdit={message.type === 'text' && editSupported && !sending ? () => { beginEdit(message); composerInput.current?.focus() } : undefined}
+                          copyLabel={group.messages.length > 1 ? '复制这组文件名' : message.type === 'text' ? '复制消息' : '复制文件名'}
                           deleteLabel={group.messages.length > 1 ? '删除这组消息' : '删除消息'}
                         />
                       )}
@@ -1454,6 +1499,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
                       )}
                     </div>
                   </article>
+                  </Fragment>
                 )
               })}
               {pendingUploads.map((upload) => (
@@ -1467,7 +1513,15 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
 
       <div className="composer-region">
         {actionNotice && <div className="action-notice" role="status" aria-live="polite">{actionNotice}</div>}
-        {!isAtBottom && (
+        {inContext && (
+          <button type="button" className="scroll-to-bottom" aria-label="回到最新消息" onClick={async () => {
+            if (synchronizingRef.current) return
+            setHighlightedID('')
+            await loadLatest()
+            requestScrollToBottom('auto')
+          }}><span>回到最新消息</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v13M7 12l5 5 5-5" /></svg></button>
+        )}
+        {!inContext && !isAtBottom && (
           <button
             className={`scroll-to-bottom ${unreadCount > 0 ? 'scroll-to-bottom--unread' : ''}`}
             type="button"
@@ -1481,13 +1535,18 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
         {errorMessage && <div className="inline-error" role="alert">{errorMessage}</div>}
         <div className="composer-edit-state">{editing && <><span>正在编辑：{editing.text_content?.slice(0, 70)}</span><button className="batch-action" disabled={sending} onClick={cancelEdit}>取消编辑</button></>}</div>
         <div className="composer">
-          <button className="attachment-button" type="button" onClick={() => setAttachmentOpen(true)} title="添加照片或文件">＋</button>
+          <div className="composer-tools">
+            <button className="tool-icon" type="button" aria-label="添加照片" title="添加照片" onClick={() => photoInputRef.current?.click()}><Glyph name="image" /></button>
+            <button className="tool-icon" type="button" aria-label="添加文件" title="添加文件" onClick={() => fileInputRef.current?.click()}><Glyph name="file" /></button>
+          </div>
           <textarea
+            ref={composerInput}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={handleComposerKeyDown}
             rows={1}
-            placeholder="输入内容……"
+            placeholder="输入消息…"
+            title="Enter 发送，Shift + Enter 换行"
             aria-label="消息内容"
           />
           <div className={`byte-count ${draftBytes > 100 * 1024 ? 'byte-count--error' : ''}`}>
@@ -1499,13 +1558,13 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
             onClick={() => void sendMessage()}
             disabled={!draft.trim() || sending || draftBytes > 100 * 1024}
           >
-            {sending ? '保存中…' : editing ? '保存修改' : '发送'}
+            {sending ? (editing ? '保存中…' : '发送中…') : editing ? '保存修改' : <><span>发送</span><Glyph name="send" /></>}
           </button>
         </div>
       </div>
 
-      <input ref={photoInputRef} className="visually-hidden" type="file" accept="image/*" multiple onChange={handleFileInput} />
-      <input ref={fileInputRef} className="visually-hidden" type="file" multiple onChange={handleFileInput} />
+      <input ref={photoInputRef} hidden type="file" accept="image/*" multiple onChange={handleFileInput} />
+      <input ref={fileInputRef} hidden type="file" multiple onChange={handleFileInput} />
 
       {deviceNameOpen && (
         <div className="sheet-backdrop sheet-backdrop--center" role="presentation" onMouseDown={() => setDeviceNameOpen(false)}>
@@ -1528,35 +1587,30 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
         </div>
       )}
 
-      {attachmentOpen && (
-        <div className="sheet-backdrop sheet-backdrop--center" role="presentation" onMouseDown={() => setAttachmentOpen(false)}>
-          <div className="attachment-sheet" role="dialog" aria-modal="true" aria-label="添加内容" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="sheet-header"><div><p className="eyebrow">ADD CONTENT</p><h2>发送到 Android</h2></div><button className="icon-button" type="button" onClick={() => setAttachmentOpen(false)}>×</button></div>
-            <div className="attachment-options">
-              <button type="button" onClick={() => photoInputRef.current?.click()}><span>▧</span><strong>照片</strong><small>最多 20 张，原图不压缩</small></button>
-              <button type="button" onClick={() => fileInputRef.current?.click()}><span>⌑</span><strong>文件</strong><small>单个文件最大 300 MB</small></button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {searchOpen && (
         <div className="sheet-backdrop" role="presentation" onMouseDown={() => setSearchOpen(false)}>
           <aside className="search-sheet" role="dialog" aria-modal="true" aria-label="搜索消息" onMouseDown={(event) => event.stopPropagation()}>
             <div className="sheet-header">
-              <div><p className="eyebrow">FTS5 SEARCH</p><h2>搜索消息与文件名</h2></div>
-              <button className="icon-button" type="button" onClick={() => setSearchOpen(false)} aria-label="关闭搜索">×</button>
+              <h2>搜索消息</h2>
+              <button className="icon-button" type="button" onClick={() => { setSearchOpen(false); searchToggle.current?.focus() }} aria-label="关闭搜索"><Glyph name="close" /></button>
             </div>
             <form className="search-form" onSubmit={(event) => void submitSearch(event)}>
-              <input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} autoFocus placeholder="输入关键词" />
+              <input type="search" value={searchQuery} onChange={(event) => {
+                searchRevision.current++
+                setSearchQuery(event.target.value)
+                setSearching(false)
+                setSearched(false)
+                setSearchError('')
+                setSearchResults([])
+              }} autoFocus placeholder="搜索文字或文件名" aria-label="搜索文字或文件名" />
               <button type="submit" disabled={!searchQuery.trim() || searching}>{searching ? '搜索中' : '搜索'}</button>
             </form>
             <div className="search-results">
-              {searchResults.length === 0 ? (
-                <p className="search-empty">输入关键词搜索最多 50 条结果。</p>
-              ) : searchResults.map((message) => (
+              {searchError && <p className="inline-error" role="alert">{searchError}</p>}
+              {!searchError && searched && !searchResults.length && <p className="search-empty">没有找到匹配的消息</p>}
+              {searchResults.map((message) => (
                 <button key={message.id} className="search-result" type="button" onClick={() => void locateSearchResult(message.id)}>
-                  <span>{message.text_content || message.file?.original_filename || '文件消息'}</span>
+                  <SearchExcerpt content={message.text_content || message.file?.original_filename || '文件消息'} query={searchQuery} />
                   <small>{sourceDeviceLabel(message, authSession.device_id)} · {formatMessageTime(message.created_at)}</small>
                 </button>
               ))}
@@ -1636,12 +1690,14 @@ function groupTimelineMessages(messages: TimelineMessage[]): TimelineGroup[] {
   return groups
 }
 
-function MessageActions({ onCopy, onDelete, onEdit, copyLabel, deleteLabel }: { onCopy: () => void, onDelete: () => void, onEdit?: () => void, copyLabel: string, deleteLabel: string }) {
+function MessageActions({ onCopy, onDelete, onEdit, copyLabel, deleteLabel }: { onCopy: () => Promise<boolean>, onDelete: () => void, onEdit?: () => void, copyLabel: string, deleteLabel: string }) {
   return (
     <div className="message-actions" aria-label="消息操作">
-      {onEdit && <button type="button" onClick={onEdit} aria-label="编辑文本" title="编辑"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5-11 11H4v-5L15 4Z M13 6l5 5" /></svg></button>}
-      <button type="button" onClick={onCopy} aria-label={copyLabel} title="复制"><CopyIcon /></button>
-      <button className="message-action--delete" type="button" onClick={onDelete} aria-label={deleteLabel} title="删除"><TrashIcon /></button>
+      <CopyButton onCopy={onCopy} label={copyLabel} />
+      <ActionMenu label="更多消息操作">
+        {onEdit && <button type="button" onClick={onEdit} aria-label="编辑文本"><Glyph name="edit" />编辑</button>}
+        <button className="message-action--delete" type="button" onClick={onDelete} aria-label={deleteLabel}><TrashIcon />删除</button>
+      </ActionMenu>
     </div>
   )
 }
@@ -1670,9 +1726,9 @@ function MessageCard({
           <span aria-hidden="true">✓</span>
         </label>
       )}
-      <span className="file-icon">{fileExtension(file?.original_filename || '')}</span>
+      <span className="file-icon" data-ext={fileExtension(file?.original_filename || '')}>{fileExtension(file?.original_filename || '')}</span>
       <div className="file-copy"><strong title={file?.original_filename}>{file?.original_filename || '文件'}</strong><span>{formatBytes(file?.size_bytes || 0)} · {fileStatusLabel(file)}</span></div>
-      {!selection && (file?.status === 'available' ? <a className="file-action" href={file.download_url} download>下载</a> : <span className="file-action file-action--disabled">已过期</span>)}
+      {!selection && file?.status === 'available' && <a className="file-action" href={file.download_url} aria-label={`下载 ${file.original_filename}`} title="下载" download><Glyph name="download" /></a>}
     </div>
   )
 }
@@ -1791,10 +1847,6 @@ function LanTransferIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14m-4-4 4 4-4 4M20 16H6m4-4-4 4 4 4" /></svg>
 }
 
-function CopyIcon() {
-  return <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="10" height="11" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1" /></svg>
-}
-
 function TrashIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M9 7V4.8h6V7M7 7l.8 12h8.4L17 7M10 10.5v5M14 10.5v5" /></svg>
 }
@@ -1815,6 +1867,16 @@ async function copyTextToClipboard(value: string) {
   if (!copied) throw new Error('Clipboard unavailable')
 }
 
+const timeOfDay = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' })
+
+function dayLabel(date: Date) {
+  const today = new Date()
+  if (date.toDateString() === today.toDateString()) return '今天'
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1)
+  if (date.toDateString() === yesterday.toDateString()) return '昨天'
+  return date.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', year: date.getFullYear() === today.getFullYear() ? undefined : 'numeric' })
+}
+
 function formatMessageTime(value: string) {
   const date = new Date(value)
   const today = new Date()
@@ -1828,7 +1890,6 @@ function LoadingState() {
   return (
     <section className="state-panel state-panel--center" aria-live="polite">
       <span className="spinner" aria-hidden="true" />
-      <p className="eyebrow">SECURE SESSION</p>
       <h1>正在准备安全连接</h1>
       <p>检查浏览器凭据并同步私人时间线。</p>
     </section>
@@ -1851,19 +1912,17 @@ function PairingCard({ session, secondsRemaining, onRename }: { session: Pairing
     }
   }
   return (
-    <section className="pairing-layout" aria-labelledby="pairing-title">
+    <section className="pairing-layout browser-pairing" aria-labelledby="pairing-title">
       <div className="pairing-copy">
-        <p className="eyebrow">WINDOWS PAIRING</p>
-        <h1 id="pairing-title">用手机确认这台电脑</h1>
-        <p className="lead">打开 Android Master，点击“添加浏览器”并扫描二维码。二维码只在本次会话中有效。</p>
+        <h1 id="pairing-title">连接这台电脑</h1>
         <ol className="steps">
-          <li><span>1</span>打开手机上的传输助手</li>
-          <li><span>2</span>点击“添加浏览器”</li>
-          <li><span>3</span>扫描右侧二维码并确认</li>
+          <li><span>1</span>在手机传输助手里点「添加浏览器」</li>
+          <li><span>2</span>扫描二维码或输入 6 位配对码</li>
+          <li><span>3</span>选择授权方式并确认</li>
         </ol>
         <div className="privacy-note">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5.5 5.8v5.7c0 4.2 2.7 7.6 6.5 9.1 3.8-1.5 6.5-4.9 6.5-9.1V5.8L12 3Z" /><path d="m9.2 12 1.8 1.8 3.8-4" /></svg>
-          Browser Token 只写入 HttpOnly Cookie，不会进入 localStorage。
+          在公用电脑上，请选择「临时 1 小时」。
         </div>
       </div>
 
@@ -1974,7 +2033,6 @@ function RetryState({
   return (
     <section className="state-panel state-panel--center">
       <span className="retry-mark" aria-hidden="true">↻</span>
-      <p className="eyebrow">SECURE SESSION</p>
       <h1>{title}</h1>
       <p>{message}</p>
       {retryAllowed && (

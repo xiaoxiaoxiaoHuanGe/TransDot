@@ -183,6 +183,7 @@ it('limits the temporary UI and clears it at expiry even if offline', async () =
   routes['/api/v1/history'] = () => json({ allowed: false })
   await render()
   expect(container.textContent).toContain('临时授权')
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多操作"]')!.click())
   expect(container.textContent).not.toContain('重新绑定手机')
   expect(container.textContent).not.toContain('申请查看历史')
   await advance(3600000)
@@ -197,7 +198,43 @@ it('honors only this device’s expiry event and preserves trusted controls', as
     Socket.opened[0].onmessage?.({ data: JSON.stringify({ type: 'device.expired', data: { id } }) })
   })
   await expire('other')
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多操作"]')!.click())
   expect(container.textContent).toContain('重新绑定手机')
   await expire('old')
   expect(container.querySelector('.state-panel button')?.textContent).toBe('重新连接')
+})
+
+it('keeps common actions visible and moves settings into a dismissible menu', async () => {
+  await render()
+  expect(container.textContent).not.toContain('重新绑定手机')
+  for (const label of ['添加照片', '添加文件', '搜索消息']) {
+    expect(container.querySelector(`button[aria-label="${label}"]`)).toBeTruthy()
+  }
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多操作"]')!.click())
+  expect(container.textContent).toContain('批量下载')
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+  expect(container.textContent).not.toContain('批量下载')
+})
+
+it('opens search from the keyboard and can leave a search context for the latest messages', async () => {
+  const item = { id: '1', source_device_id: 'phone', source_device_type: 'android_master', type: 'text', text_content: '历史内容'.repeat(60) + 'old', created_at: new Date().toISOString() }
+  routes['/api/v1/search?q=old'] = () => json({ results: [item] })
+  routes['/api/v1/messages/1/context'] = () => json({ target_message_id: '1', messages: [item] })
+  await render()
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true })) })
+  const field = container.querySelector<HTMLInputElement>('.search-form input')!
+  expect(field).toBeTruthy()
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'old')
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => { container.querySelector<HTMLFormElement>('.search-form')!.requestSubmit() })
+  expect(container.querySelector('.search-result mark')?.textContent).toBe('old')
+  expect(container.querySelector('.search-result')!.textContent!.length).toBeLessThan(180)
+  await act(async () => container.querySelector<HTMLButtonElement>('.search-result')!.click())
+  expect(container.textContent).toContain('历史内容')
+  routes[messages] = () => json({ messages: [{ ...item, id: '2', text_content: '最新消息' }] })
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="回到最新消息"]')!.click())
+  expect(container.textContent).toContain('最新消息')
+  expect(container.textContent).not.toContain('历史内容')
 })
