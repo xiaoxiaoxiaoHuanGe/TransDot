@@ -9,6 +9,12 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
+enum class PairingAuthorization(val wireValue: String?) {
+    Temporary("temporary"),
+    Trusted("trusted"),
+    Legacy(null),
+}
+
 sealed interface PairingCredential {
     data class QR(
         val sessionId: String,
@@ -32,17 +38,36 @@ sealed class PairingFailure(message: String, cause: Throwable? = null) : Excepti
 }
 
 interface PairingRepository {
-    suspend fun approve(session: StoredSession, credential: PairingCredential, replaceExisting: Boolean)
+    suspend fun supportsAuthorization(session: StoredSession): Boolean
+    suspend fun approve(
+        session: StoredSession,
+        credential: PairingCredential,
+        replaceExisting: Boolean,
+        authorization: PairingAuthorization = PairingAuthorization.Temporary,
+    )
     suspend fun reject(session: StoredSession, credential: PairingCredential)
 }
 
 class NetworkPairingRepository(
     private val allowCleartext: Boolean,
 ) : PairingRepository {
+    override suspend fun supportsAuthorization(session: StoredSession): Boolean = withContext(Dispatchers.IO) {
+        val response = request(session, "/api/v1/instance/info")
+        if (response.status == 404) return@withContext false
+        if (response.status !in 200..299) throw mapFailure(response)
+        // Older deployments serve the web client for unknown paths.
+        if (response.body.trimStart().startsWith("<")) return@withContext false
+        val info = runCatching { JSONObject(response.body) }.getOrNull()
+            ?: throw PairingFailure.Server("无法确认服务器支持的授权方式。")
+        val capabilities = info.optJSONArray("capabilities") ?: return@withContext false
+        (0 until capabilities.length()).any { capabilities.optString(it) == "pairing_authorization_v1" }
+    }
+
     override suspend fun approve(
         session: StoredSession,
         credential: PairingCredential,
         replaceExisting: Boolean,
+        authorization: PairingAuthorization,
     ) = withContext(Dispatchers.IO) {
         if (credential is PairingCredential.QR && credential.serverAddress.isNotBlank()) {
             require(ServerAddress.normalize(credential.serverAddress, allowCleartext) == ServerAddress.normalize(session.serverAddress, allowCleartext)) {
@@ -52,8 +77,13 @@ class NetworkPairingRepository(
                 "服务器已重置，请重新扫码连接服务器。"
             }
         }
+        // Never silently fall back to a permanent grant after a server change.
+        if (supportsAuthorization(session) != (authorization != PairingAuthorization.Legacy)) {
+            throw PairingFailure.Server("服务器支持的授权方式已变化，请重新配对。")
+        }
         val body = credentialBody(credential)
             .put("replace_existing", replaceExisting)
+            .apply { authorization.wireValue?.let { put("authorization_mode", it) } }
             .toString()
         val response = request(session, "/api/v1/pairing/approve", body)
         if (response.status !in 200..299) throw mapFailure(response)
@@ -67,22 +97,26 @@ class NetworkPairingRepository(
         if (response.status !in 200..299) throw mapFailure(response)
     }
 
-    private fun request(session: StoredSession, path: String, requestBody: String): Response {
+    private fun request(session: StoredSession, path: String, requestBody: String? = null): Response {
         val serverAddress = ServerAddress.normalize(session.serverAddress, allowCleartext)
         try {
             val connection = (URL("$serverAddress$path").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
+                requestMethod = if (requestBody == null) "GET" else "POST"
                 connectTimeout = 10_000
                 readTimeout = 15_000
                 instanceFollowRedirects = false
                 useCaches = false
-                doOutput = true
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Authorization", "Bearer ${session.masterToken}")
+                if (requestBody != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("Authorization", "Bearer ${session.masterToken}")
+                } else {
+                    setRequestProperty("Cache-Control", "no-cache")
+                }
             }
             return try {
-                connection.outputStream.use { it.write(requestBody.toByteArray(Charsets.UTF_8)) }
+                if (requestBody != null) connection.outputStream.use { it.write(requestBody.toByteArray(Charsets.UTF_8)) }
                 val status = connection.responseCode
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
                 Response(status, stream?.use(::readLimited).orEmpty())

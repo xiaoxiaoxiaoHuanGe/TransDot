@@ -97,7 +97,7 @@ func bootstrapStatus(service bootstrapService, logger *slog.Logger) http.Handler
 			return
 		}
 		if result.BrowserToken != "" {
-			setBrowserCookie(w, result.BrowserToken)
+			setBrowserCookie(w, result.BrowserToken, nil)
 			clearBootstrapCookie(w)
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": result.Status})

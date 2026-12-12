@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
+
+	"transdot.local/transfer-assistant/server/internal/devices"
 )
 
 const (
@@ -17,9 +20,11 @@ const (
 var (
 	ErrUnauthorized  = errors.New("device token is invalid")
 	ErrDeviceRevoked = errors.New("device token has been revoked")
+	ErrDeviceExpired = errors.New("device authorization has expired")
 )
 
 type Device struct {
+	devices.Authorization
 	ID          string
 	Type        string
 	DisplayName string
@@ -42,11 +47,12 @@ func (s *Service) Authenticate(ctx context.Context, token, expectedType string) 
 	tokenHash := sha256.Sum256([]byte(token))
 	var device Device
 	var revokedAt sql.NullString
+	var expiry sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, device_type, display_name, revoked_at
+		SELECT id, device_type, display_name, revoked_at, authorization_mode, authorization_expires_at
 		FROM devices
 		WHERE token_hash = ?
-	`, tokenHash[:]).Scan(&device.ID, &device.Type, &device.DisplayName, &revokedAt)
+	`, tokenHash[:]).Scan(&device.ID, &device.Type, &device.DisplayName, &revokedAt, &device.Mode, &expiry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Device{}, ErrUnauthorized
 	}
@@ -58,6 +64,10 @@ func (s *Service) Authenticate(ctx context.Context, token, expectedType string) 
 	}
 	if device.Type != expectedType {
 		return Device{}, ErrUnauthorized
+	}
+	device.ExpiresAt = devices.ExpiryTime(expiry)
+	if device.ExpiresAt != nil && !time.Now().Before(*device.ExpiresAt) {
+		return Device{}, ErrDeviceExpired
 	}
 
 	if _, err := s.db.ExecContext(ctx, `

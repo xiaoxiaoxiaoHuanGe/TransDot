@@ -86,6 +86,30 @@ func TestClaimRejectsWrongInstanceAndExpiredSession(t *testing.T) {
 	}
 }
 
+func TestClaimRechecksBrowserAuthorization(t *testing.T) {
+	db, err := database.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if _, err = setup.NewService(db, "owner").Claim(ctx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	insertBrowser(t, db, "browser-1")
+	s := NewService(db, "instance-1", "fp", time.Minute)
+	session, err := s.Create(ctx, "browser-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("UPDATE devices SET revoked_at=CURRENT_TIMESTAMP WHERE id='browser-1'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Claim(ctx, session.ID, session.Secret, "instance-1"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("claim after revocation: %v", err)
+	}
+}
+
 func TestSuccessfulClaimExpiresOtherPendingSessions(t *testing.T) {
 	db, err := database.Open(t.TempDir())
 	if err != nil {

@@ -174,7 +174,7 @@ func (s *Service) Poll(ctx context.Context, sessionID, browserToken string) (Pol
 		return PollResult{Status: StatusApproved, BrowserToken: browserToken}, nil
 	}
 	deviceID := uuid.NewString()
-	if _, err = tx.ExecContext(ctx, `INSERT INTO devices(id, device_type, token_hash) VALUES (?, 'windows_browser', ?)`, deviceID, provided[:]); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO devices(id, device_type, token_hash, history_allowed) VALUES (?, 'windows_browser', ?, 1)`, deviceID, provided[:]); err != nil {
 		return PollResult{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE bootstrap_sessions SET status='consumed', browser_device_id=? WHERE id=?`, deviceID, sessionID); err != nil {

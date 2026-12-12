@@ -363,7 +363,11 @@ class TimelineViewModel(
             override fun onOpen() = dispatch(generation) {
                 reconnectAttempt = 0
                 mutableUiState.update { it.copy(connectionState = TimelineConnectionState.Connected) }
-                refreshLatest()
+                // An in-flight snapshot may predate the subscription. Reconcile once after it finishes.
+                refreshJob?.join()
+                if (started && generation == connectionGeneration && mutableUiState.value.connectionState == TimelineConnectionState.Connected) {
+                    refreshLatest()
+                }
             }
 
             override fun onEvent(event: TimelineEvent) = dispatch(generation) {
@@ -386,7 +390,7 @@ class TimelineViewModel(
         })
     }
 
-    private fun dispatch(generation: Int, action: () -> Unit) {
+    private fun dispatch(generation: Int, action: suspend () -> Unit) {
         viewModelScope.launch {
             if (started && generation == connectionGeneration) action()
         }

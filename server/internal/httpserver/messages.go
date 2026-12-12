@@ -141,6 +141,8 @@ func messageContext(authService deviceAuthenticator, service messageService, log
 
 func writeMessageError(w http.ResponseWriter, err error, logger *slog.Logger) {
 	switch {
+	case errors.Is(err, messages.ErrTemporaryAccess):
+		writeError(w, http.StatusForbidden, "TEMPORARY_DEVICE_RESTRICTED", "History access requires a trusted device.")
 	case errors.Is(err, messages.ErrConflict):
 		writeError(w, http.StatusConflict, "MESSAGE_CONFLICT", "消息已被另一端修改，请重新载入后编辑。")
 	case errors.Is(err, messages.ErrNotText):

@@ -81,6 +81,13 @@ func (s *Service) Create(ctx context.Context, browserDeviceID string) (Session, 
 	session := Session{ID: uuid.NewString(), Secret: secret, ExpiresAt: now.Add(s.ttl)}
 	hash := sha256.Sum256([]byte(secret))
 	owner := strings.TrimSpace(browserDeviceID)
+	var trusted bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM active_devices WHERE id=? AND device_type='windows_browser' AND authorization_mode='trusted')`, owner).Scan(&trusted); err != nil {
+		return Session{}, err
+	}
+	if !trusted {
+		return Session{}, ErrInvalid
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE rebind_sessions SET status='expired' WHERE browser_device_id=? AND status='pending'`, owner); err != nil {
 		return Session{}, fmt.Errorf("expire previous rebind sessions: %w", err)
 	}
@@ -113,7 +120,11 @@ func (s *Service) Claim(ctx context.Context, sessionID, secret, instanceID strin
 	}
 	var storedInstance, status, expiresRaw string
 	var storedHash []byte
-	err = tx.QueryRowContext(ctx, `SELECT instance_id, secret_hash, status, expires_at FROM rebind_sessions WHERE id=?`, strings.TrimSpace(sessionID)).Scan(&storedInstance, &storedHash, &status, &expiresRaw)
+	err = tx.QueryRowContext(ctx, `
+		SELECT s.instance_id,s.secret_hash,s.status,s.expires_at
+		FROM rebind_sessions s JOIN active_devices d ON d.id=s.browser_device_id
+		WHERE s.id=? AND d.device_type='windows_browser' AND d.authorization_mode='trusted'
+	`, strings.TrimSpace(sessionID)).Scan(&storedInstance, &storedHash, &status, &expiresRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClaimResult{}, ErrInvalid
 	}

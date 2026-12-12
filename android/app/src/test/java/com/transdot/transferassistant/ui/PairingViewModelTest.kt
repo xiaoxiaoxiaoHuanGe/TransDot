@@ -2,6 +2,7 @@ package com.transdot.transferassistant.ui
 
 import com.transdot.transferassistant.data.ClaimedSession
 import com.transdot.transferassistant.data.PairingCredential
+import com.transdot.transferassistant.data.PairingAuthorization
 import com.transdot.transferassistant.data.PairingFailure
 import com.transdot.transferassistant.data.PairingRepository
 import com.transdot.transferassistant.data.RebindRepository
@@ -35,6 +36,59 @@ class PairingViewModelTest {
     }
 
     @Test
+    fun sixDigitCodeWaitsForTheSameAuthorizationChoiceAsScanning() = runTest(dispatcher.scheduler) {
+        val repository = FakePairingRepository(requireReplacement = false)
+        val viewModel = PairingViewModel(repository, FakeSessionStore())
+        viewModel.openManual()
+        viewModel.updateManualCode("538219")
+        viewModel.submitManualCode()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(repository.replaceValues.isEmpty())
+        assertTrue(viewModel.uiState.value.pairingDeviceName.orEmpty().contains("538219"))
+        viewModel.confirmBrowserPairing()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf(false), repository.replaceValues)
+        assertEquals(listOf(PairingAuthorization.Temporary), repository.modes)
+    }
+
+    @Test
+    fun trustedChoiceNeverCarriesOverToAnotherDevice() = runTest(dispatcher.scheduler) {
+        val repository = FakePairingRepository(requireReplacement = false)
+        val viewModel = PairingViewModel(repository, FakeSessionStore())
+        viewModel.openManual()
+        viewModel.updateManualCode("538219")
+        viewModel.submitManualCode()
+        dispatcher.scheduler.advanceUntilIdle()
+        viewModel.selectAuthorization(PairingAuthorization.Trusted)
+        viewModel.confirmBrowserPairing()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf(PairingAuthorization.Trusted), repository.modes)
+        viewModel.returnHome()
+        viewModel.openManual()
+        viewModel.updateManualCode("395810")
+        viewModel.submitManualCode()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(PairingAuthorization.Temporary, viewModel.uiState.value.authorization)
+    }
+
+    @Test
+    fun capabilityLookupFailureCannotBecomeLegacyApproval() = runTest(dispatcher.scheduler) {
+        val repository = FakePairingRepository(requireReplacement = false, supported = null)
+        val viewModel = PairingViewModel(repository, FakeSessionStore())
+        viewModel.openManual()
+        viewModel.updateManualCode("538219")
+        viewModel.submitManualCode()
+        viewModel.confirmBrowserPairing()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.errorMessage != null)
+        assertTrue(repository.modes.isEmpty())
+        viewModel.confirmBrowserPairing()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertTrue(repository.modes.isEmpty())
+    }
+
+    @Test
     fun replacementRequiresExplicitConfirmation() = runTest(dispatcher.scheduler) {
         val repository = FakePairingRepository()
         val viewModel = PairingViewModel(repository, FakeSessionStore())
@@ -42,6 +96,10 @@ class PairingViewModelTest {
         viewModel.updateManualCode("538219")
 
         viewModel.submitManualCode()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(PairingAuthorization.Legacy, viewModel.uiState.value.authorization)
+        viewModel.selectAuthorization(PairingAuthorization.Temporary)
+        viewModel.confirmBrowserPairing()
         dispatcher.scheduler.advanceUntilIdle()
 
         assertTrue(viewModel.uiState.value.replacementRequired)
@@ -52,6 +110,7 @@ class PairingViewModelTest {
         dispatcher.scheduler.advanceUntilIdle()
 
         assertEquals(listOf(false, true), repository.replaceValues)
+        assertEquals(listOf(PairingAuthorization.Legacy, PairingAuthorization.Legacy), repository.modes)
         assertEquals(PairingScreen.Success, viewModel.uiState.value.screen)
     }
 
@@ -66,6 +125,8 @@ class PairingViewModelTest {
 
         assertEquals("Office Chrome", viewModel.uiState.value.pairingDeviceName)
         assertTrue(repository.replaceValues.isEmpty())
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(PairingAuthorization.Temporary, viewModel.uiState.value.authorization)
 
         viewModel.confirmBrowserPairing()
         dispatcher.scheduler.advanceUntilIdle()
@@ -116,14 +177,22 @@ class PairingViewModelTest {
         assertEquals(1, store.replacedSessions.size)
     }
 
-    private class FakePairingRepository(private val requireReplacement: Boolean = true) : PairingRepository {
+    private class FakePairingRepository(
+        private val requireReplacement: Boolean = true,
+        private val supported: Boolean? = !requireReplacement,
+    ) : PairingRepository {
         val replaceValues = mutableListOf<Boolean>()
+        val modes = mutableListOf<PairingAuthorization>()
+
+        override suspend fun supportsAuthorization(session: StoredSession) = supported ?: error("offline")
 
         override suspend fun approve(
             session: StoredSession,
             credential: PairingCredential,
             replaceExisting: Boolean,
+            authorization: PairingAuthorization,
         ) {
+            modes += authorization
             replaceValues += replaceExisting
             if (requireReplacement && !replaceExisting) throw PairingFailure.ReplacementRequired()
         }

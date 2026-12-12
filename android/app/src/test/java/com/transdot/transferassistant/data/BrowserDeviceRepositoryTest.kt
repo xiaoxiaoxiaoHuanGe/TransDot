@@ -15,7 +15,20 @@ class BrowserDeviceRepositoryTest {
         assertEquals(1, response.devices.size)
         assertEquals("Office", response.devices.single().displayName)
         assertNull(response.devices.single().lastSeenAt)
+        assertNull(browserAuthorizationLabel(response.devices.single()))
         assertEquals(10, response.maximumCount)
+    }
+
+    @Test
+    fun parsingKeepsAuthorizationModeAndExpiryChangesVisible() {
+        fun parse(mode: String, expiry: String) = parseBrowserDevicesResponse(
+            """{"devices":[{"id":"browser-1","display_name":"Office","created_at":"2026-08-30T10:00:00Z","authorization_mode":"$mode","authorization_expires_at":$expiry}]}""",
+        ).devices.single()
+        val temporary = parse("temporary", "\"2026-08-30T11:00:00Z\"")
+        assertEquals("临时 · 2026-08-30 19:00 到期", browserAuthorizationLabel(temporary, ZoneId.of("Asia/Shanghai")))
+        val trusted = parse("trusted", "null")
+        assertNull(trusted.authorizationExpiresAt)
+        assertEquals("长期信任", browserAuthorizationLabel(trusted))
     }
 
     @Test

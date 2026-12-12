@@ -12,6 +12,7 @@ import com.transdot.transferassistant.data.TimelineMessage
 import com.transdot.transferassistant.data.TimelineRealtimeListener
 import com.transdot.transferassistant.data.TimelineRepository
 import com.transdot.transferassistant.data.UploadProgress
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -55,6 +56,44 @@ class TimelineViewModelTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun realtimeOpeningDuringInitialLoadFetchesMessagesFromBeforeSubscription() = runTest(dispatcher.scheduler) {
+        val firstResponse = CompletableDeferred<Unit>()
+        val repository = FakeTimelineRepository(message("message-1", "initial", "windows_browser"), firstResponse)
+        val model = TimelineViewModel(repository, FakeSessionStore())
+        model.start()
+        dispatcher.scheduler.runCurrent()
+
+        // The first snapshot has already been taken, but the socket isn't subscribed yet.
+        repository.current += message("message-2", "in the gap", "windows_browser")
+        repository.openRealtime()
+        dispatcher.scheduler.runCurrent()
+        firstResponse.complete(Unit)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(listOf("message-1", "message-2"), model.uiState.value.messages.map { it.id })
+        assertEquals(2, repository.listCalls)
+        model.stop()
+    }
+
+    @Test
+    fun deviceReplacementPreventsPendingPostConnectRefresh() = runTest(dispatcher.scheduler) {
+        val firstResponse = CompletableDeferred<Unit>()
+        val repository = FakeTimelineRepository(message("message-1", "initial", "windows_browser"), firstResponse)
+        val model = TimelineViewModel(repository, FakeSessionStore())
+        model.start()
+        dispatcher.scheduler.runCurrent()
+        repository.openRealtime()
+        repository.emit(TimelineEvent.DeviceReplaced)
+        dispatcher.scheduler.runCurrent()
+        firstResponse.complete(Unit)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(model.uiState.value.credentialInvalid)
+        assertEquals(TimelineConnectionState.Offline, model.uiState.value.connectionState)
+        assertEquals(1, repository.listCalls)
     }
 
     @Test
@@ -132,14 +171,22 @@ class TimelineViewModelTest {
         assertEquals("办公室电脑", viewModel.uiState.value.messages.single().sourceDeviceName)
     }
 
-    private class FakeTimelineRepository(initial: TimelineMessage) : TimelineRepository {
-        private var current = listOf(initial)
+    private class FakeTimelineRepository(
+        initial: TimelineMessage,
+        private val firstResponse: CompletableDeferred<Unit>? = null,
+    ) : TimelineRepository {
+        var current = listOf(initial)
+        var listCalls = 0
         private var listener: TimelineRealtimeListener? = null
         var sentText: String? = null
         val deletedIDs = mutableListOf<String>()
         var connectionClosed = false
 
-        override suspend fun list(session: StoredSession, before: String?) = MessagePage(current, null)
+        override suspend fun list(session: StoredSession, before: String?): MessagePage {
+            val snapshot = MessagePage(current, null)
+            if (++listCalls == 1) firstResponse?.await()
+            return snapshot
+        }
 
         override suspend fun sendText(session: StoredSession, text: String): TimelineMessage {
             sentText = text

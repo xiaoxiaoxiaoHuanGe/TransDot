@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.transdot.transferassistant.data.BrowserDevice
 import com.transdot.transferassistant.data.browserLastSeenLabel
 import com.transdot.transferassistant.data.browserAuthorizedLabel
+import com.transdot.transferassistant.data.browserAuthorizationLabel
 import com.transdot.transferassistant.ui.components.AppEmptyState
 import com.transdot.transferassistant.ui.components.AppStatusPanel
 import com.transdot.transferassistant.ui.components.StatusTone
@@ -186,6 +187,9 @@ private fun BrowserDeviceCard(
             verticalArrangement = Arrangement.spacedBy(AppSpacing.small),
         ) {
             Text(device.displayName, style = MaterialTheme.typography.titleMedium)
+            browserAuthorizationLabel(device)?.let { label ->
+                Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
             Text(
                 if (busy) "正在处理…" else "最近活动：${browserLastSeenLabel(device.lastSeenAt, now.toString())}",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -29,10 +29,12 @@ func browserSession(authService deviceAuthenticator, logger *slog.Logger) http.H
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"authenticated": true,
-			"device_id":     device.ID,
-			"device_type":   device.Type,
-			"display_name":  device.DisplayName,
+			"authenticated":            true,
+			"device_id":                device.ID,
+			"device_type":              device.Type,
+			"display_name":             device.DisplayName,
+			"authorization_mode":       device.Mode,
+			"authorization_expires_at": device.ExpiresAt,
 		})
 	}
 }
@@ -67,7 +69,7 @@ func authenticateDevice(w http.ResponseWriter, r *http.Request, authService devi
 }
 
 func handleBrowserAuthenticationError(w http.ResponseWriter, err error, logger *slog.Logger) bool {
-	if errors.Is(err, deviceauth.ErrDeviceRevoked) {
+	if errors.Is(err, deviceauth.ErrDeviceRevoked) || errors.Is(err, deviceauth.ErrDeviceExpired) {
 		clearBrowserCookie(w)
 	}
 	return handleAuthenticationError(w, err, logger)
@@ -94,6 +96,8 @@ func handleAuthenticationError(w http.ResponseWriter, err error, logger *slog.Lo
 		return true
 	case errors.Is(err, deviceauth.ErrDeviceRevoked):
 		writeError(w, http.StatusUnauthorized, "DEVICE_REVOKED", "This device has been revoked.")
+	case errors.Is(err, deviceauth.ErrDeviceExpired):
+		writeError(w, http.StatusUnauthorized, "DEVICE_EXPIRED", "This device authorization has expired.")
 	case errors.Is(err, deviceauth.ErrUnauthorized):
 		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication is required.")
 	default:
@@ -103,13 +107,19 @@ func handleAuthenticationError(w http.ResponseWriter, err error, logger *slog.Lo
 	return false
 }
 
-func setBrowserCookie(w http.ResponseWriter, token string) {
+func setBrowserCookie(w http.ResponseWriter, token string, expiry *time.Time) {
+	expiresAt := time.Now().UTC().Add(browserCookieAge)
+	maxAge := int(browserCookieAge.Seconds())
+	if expiry != nil {
+		expiresAt = *expiry
+		maxAge = max(1, int(time.Until(expiresAt).Seconds()))
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     browserCookieName,
 		Value:    token,
 		Path:     "/",
-		MaxAge:   int(browserCookieAge.Seconds()),
-		Expires:  time.Now().UTC().Add(browserCookieAge),
+		MaxAge:   maxAge,
+		Expires:  expiresAt,
 		HttpOnly: true,
 		Secure:   true,
 		SameSite: http.SameSiteStrictMode,

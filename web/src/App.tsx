@@ -57,6 +57,8 @@ type AuthSession = {
   device_id: string
   device_type: 'windows_browser'
   display_name?: string
+  authorization_mode?: 'temporary' | 'trusted'
+  authorization_expires_at?: string | null
 }
 
 type TimelineMessage = {
@@ -276,15 +278,15 @@ function App() {
   const [authSession, setAuthSession] = useState<AuthSession | null>(null)
   const [errorMessage, setErrorMessage] = useState('')
   const [retryAfterSeconds, setRetryAfterSeconds] = useState(0)
-  const [retryBootstrap, setRetryBootstrap] = useState(false)
-  const [retryRebind, setRetryRebind] = useState(false)
+  const [retryAction, setRetryAction] = useState<'restore' | 'bootstrap' | 'pair' | 'rebind'>('restore')
+  const [restoreAttempt, setRestoreAttempt] = useState(0)
   const [now, setNow] = useState(() => Date.now())
-  const [deviceName, setDeviceName] = useState(initialBrowserDeviceName)
+  const deviceName = useRef<string | null>(null)
+  if (deviceName.current === null) deviceName.current = initialBrowserDeviceName()
   const creatingSessionRef = useRef(false)
 
   const createBootstrapSession = useCallback(async (signal?: AbortSignal) => {
-    setRetryRebind(false)
-    setRetryBootstrap(true)
+    setRetryAction('bootstrap')
     if (creatingSessionRef.current) return
     const transportGuidance = pairingTransportGuidance(window.location)
     if (transportGuidance) { setErrorMessage(transportGuidance); setScreen('insecure'); return }
@@ -299,16 +301,15 @@ function App() {
       setScreen('bootstrap')
     } catch (error) {
       if (!isAbort(error)) {
-        if (error instanceof ApiError && error.code === 'ALREADY_INITIALIZED') setRetryBootstrap(false)
+        if (error instanceof ApiError && error.code === 'ALREADY_INITIALIZED') setRetryAction('pair')
         setRetryAfterSeconds(error instanceof ApiError && error.status === httpStatusTooManyRequests ? error.retryAfterSeconds ?? 120 : 0)
         setErrorMessage(error instanceof Error ? error.message : '无法创建手机绑定会话。'); setScreen('error')
       }
     } finally { creatingSessionRef.current = false }
   }, [])
 
-  const createSession = useCallback(async (signal?: AbortSignal, requestedDeviceName = deviceName) => {
-    setRetryRebind(false)
-    setRetryBootstrap(false)
+  const createSession = useCallback(async (signal?: AbortSignal) => {
+    setRetryAction('pair')
     if (creatingSessionRef.current) return
     const transportGuidance = pairingTransportGuidance(window.location)
     if (transportGuidance) {
@@ -330,7 +331,7 @@ function App() {
         method: 'POST',
         signal,
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ device_name: requestedDeviceName }),
+        body: JSON.stringify({ device_name: deviceName.current }),
       })
       setSession(nextSession)
       setNow(Date.now())
@@ -346,28 +347,33 @@ function App() {
     } finally {
       creatingSessionRef.current = false
     }
-  }, [deviceName])
+  }, [])
 
   const renamePairingDevice = useCallback((value: string) => {
     const normalized = normalizeDeviceName(value)
-    setDeviceName(normalized)
+    deviceName.current = normalized
     try {
       window.localStorage.setItem(deviceNameStorageKey, normalized)
     } catch {
       // The server remains the source of truth when local storage is unavailable.
     }
     setSession(null)
-    void createSession(undefined, normalized)
+    void createSession()
   }, [createSession])
 
   const enterTimeline = useCallback(async (signal?: AbortSignal) => {
     const authenticated = await request<AuthSession>('/api/v1/auth/session', { signal })
+    if (signal?.aborted) return
+    setRetryAction('pair')
+    setRetryAfterSeconds(0)
+    setSession(null)
+    setBootstrapSession(null)
     setAuthSession(authenticated)
     setScreen('paired')
   }, [])
 
   const createRebindSession = useCallback(async (signal?: AbortSignal) => {
-    setRetryRebind(true)
+    setRetryAction('rebind')
     if (creatingSessionRef.current) return
     const transportGuidance = pairingTransportGuidance(window.location)
     if (transportGuidance) { setErrorMessage(transportGuidance); setScreen('insecure'); return }
@@ -386,13 +392,19 @@ function App() {
     }
   }, [])
 
+  const handleInvalidSession = useCallback(() => {
+    setRetryAction('pair')
+    setRetryAfterSeconds(0)
+    setAuthSession(null)
+    setScreen('replaced')
+  }, [])
+
   useEffect(() => {
     const controller = new AbortController()
     enterTimeline(controller.signal).catch((error: unknown) => {
-      if (isAbort(error)) return
-      if (error instanceof ApiError && error.code === 'DEVICE_REVOKED') {
-        setAuthSession(null)
-        setScreen('replaced')
+      if (controller.signal.aborted || isAbort(error)) return
+      if (error instanceof ApiError && (error.code === 'DEVICE_REVOKED' || error.code === 'DEVICE_EXPIRED')) {
+        handleInvalidSession()
         return
       }
       if (error instanceof ApiError && error.status === 401) {
@@ -407,61 +419,81 @@ function App() {
       setScreen('error')
     })
     return () => controller.abort()
-  }, [createBootstrapSession, createSession, enterTimeline])
+  }, [restoreAttempt, createBootstrapSession, createSession, enterTimeline, handleInvalidSession])
+
+  const restore = useCallback(() => {
+    setScreen('loading')
+    setRestoreAttempt(attempt => attempt + 1)
+  }, [])
 
   useEffect(() => {
-    if (screen !== 'bootstrap' || !bootstrapSession) return
-    const controller = new AbortController()
-    const poll = async () => {
-      try {
-        const result = await request<{ status: PairingStatus }>(`/api/v1/bootstrap/sessions/${encodeURIComponent(bootstrapSession.session_id)}/status`, { signal: controller.signal })
-        if (result.status === 'approved' || result.status === 'consumed') await enterTimeline(controller.signal)
-        else if (result.status === 'expired') setScreen('expired')
-      } catch (error) {
-        if (!isAbort(error)) { setErrorMessage(error instanceof Error ? error.message : '无法查询手机绑定状态。'); setScreen('error') }
-      }
-    }
-    const timer = window.setInterval(() => void poll(), Math.max(1, bootstrapSession.poll_interval_seconds) * 1000)
-    void poll()
-    return () => { controller.abort(); window.clearInterval(timer) }
-  }, [bootstrapSession, enterTimeline, screen])
+    if (screen !== 'error' || retryAction !== 'restore') return
+    window.addEventListener('online', restore)
+    return () => window.removeEventListener('online', restore)
+  }, [screen, retryAction, restore])
 
   useEffect(() => {
-    if (screen !== 'pairing' || !session) return
+    const pending = screen === 'pairing' ? session : screen === 'bootstrap' ? bootstrapSession : null
+    if (!pending) return
     const controller = new AbortController()
-    const intervalSeconds = Math.max(1, session.poll_interval_seconds || 2)
+    const interval = Math.max(1, pending.poll_interval_seconds || 2) * 1000
+    const path = `/api/v1/${screen}/sessions/${encodeURIComponent(pending.session_id)}/status`
+    let timer = 0
+    let approved = false
+    let interrupted = false
 
     const poll = async () => {
+      // The approval response replaces the one-time pairing cookie. From that
+      // point retry only the login check, never race a second poll against it.
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])
       try {
-        const result = await request<{ status: PairingStatus }>(
-          `/api/v1/pairing/sessions/${encodeURIComponent(session.session_id)}/status`,
-          { signal: controller.signal },
-        )
-        if (result.status === 'approved' || result.status === 'consumed') {
-          await enterTimeline(controller.signal)
-        } else if (result.status === 'rejected') {
-          setScreen('rejected')
-        } else if (result.status === 'expired') {
-          setScreen('expired')
+        if (!approved) {
+          // A dropped response body can still have set the login cookie and
+          // cleared the pairing cookie. Check it before polling the QR again.
+          if (interrupted) {
+            try {
+              await enterTimeline(signal)
+              return
+            } catch (error) {
+              if (!(error instanceof ApiError && error.status === 401)) throw error
+            }
+          }
+          const { status } = await request<{ status: PairingStatus }>(path, { signal })
+          if (controller.signal.aborted) return
+          interrupted = false
+          if (status === 'rejected' || status === 'expired') {
+            setScreen(status)
+            return
+          }
+          approved = status === 'approved' || status === 'consumed'
         }
-      } catch (error) {
-        if (isAbort(error)) return
-        if (error instanceof ApiError && (error.code === 'PAIRING_EXPIRED' || error.code === 'PAIRING_INVALID')) {
-          setScreen('expired')
+        if (approved) {
+          await enterTimeline(signal)
           return
         }
-        setErrorMessage(error instanceof Error ? error.message : '无法查询配对状态。')
-        setScreen('error')
+      } catch (error) {
+        if (controller.signal.aborted) return
+        if (error instanceof ApiError && error.status < 500) {
+          if (error.code === 'PAIRING_EXPIRED' || error.code === 'PAIRING_INVALID') {
+            setScreen('expired')
+          } else {
+            setErrorMessage(pairingFailureMessage(error.code) || error.message)
+            setScreen('error')
+          }
+          return
+        }
+        // Keep the original QR through transient network or server failures.
+        interrupted = true
       }
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, interval)
     }
 
-    const timer = window.setInterval(() => void poll(), intervalSeconds * 1000)
     void poll()
     return () => {
       controller.abort()
-      window.clearInterval(timer)
+      window.clearTimeout(timer)
     }
-  }, [enterTimeline, screen, session])
+  }, [enterTimeline, screen, session, bootstrapSession])
 
   useEffect(() => {
     if (screen !== 'rebind' || !rebindSession) return
@@ -470,7 +502,7 @@ function App() {
       try {
         const result = await request<{ status: RebindStatus }>(`/api/v1/rebind/sessions/${encodeURIComponent(rebindSession.session_id)}/status`, { signal: controller.signal })
         const next = rebindScreenForStatus(result.status)
-        if (next === 'paired') { setRetryRebind(false); setRebindSession(null); await enterTimeline(controller.signal) }
+        if (next === 'paired') { setRebindSession(null); await enterTimeline(controller.signal) }
         else if (next === 'expired') setScreen('expired')
       } catch (error) {
         if (!isAbort(error)) { setErrorMessage(error instanceof Error ? error.message : '无法查询手机重绑定状态。'); setScreen('error') }
@@ -505,13 +537,15 @@ function App() {
     if ((screen === 'pairing' || screen === 'bootstrap' || screen === 'rebind') && secondsRemaining === 0) setScreen('expired')
   }, [screen, secondsRemaining])
 
-  const handleInvalidSession = useCallback(() => {
-    setAuthSession(null)
-    setScreen('replaced')
-  }, [])
+  const retry = () => {
+    if (retryAction === 'restore') restore()
+    else if (retryAction === 'bootstrap') void createBootstrapSession()
+    else if (retryAction === 'rebind') void createRebindSession()
+    else void createSession()
+  }
 
   if (screen === 'paired' && authSession) {
-    return <TimelineApp authSession={authSession} onSessionInvalid={handleInvalidSession} onRebindPhone={() => void createRebindSession()} />
+    return <TimelineApp key={authSession.device_id} authSession={authSession} onSessionInvalid={handleInvalidSession} onSessionChanged={setAuthSession} onRebindPhone={() => void createRebindSession()} />
   }
 
   return (
@@ -523,7 +557,7 @@ function App() {
           {screen === 'bootstrap' ? '等待手机绑定'
             : screen === 'pairing' ? '等待手机确认'
             : screen === 'rebind' ? '等待手机重绑定'
-            : screen === 'replaced' ? '浏览器授权已撤销'
+            : screen === 'replaced' ? '等待重新授权'
               : screen === 'insecure' ? '需要 HTTPS'
                 : '安全连接'}
         </span>
@@ -542,7 +576,7 @@ function App() {
             session={rebindSession}
             secondsRemaining={secondsRemaining}
             onRefresh={() => void createRebindSession()}
-            onCancel={() => { setRetryRebind(false); setRebindSession(null); setScreen('paired') }}
+            onCancel={() => { setRetryAction('pair'); setRebindSession(null); setScreen('paired') }}
           />
         )}
         {(screen === 'expired' || screen === 'rejected' || screen === 'replaced' || screen === 'insecure' || screen === 'error') && (
@@ -550,16 +584,17 @@ function App() {
             title={
               screen === 'expired' ? '配对码已过期'
                 : screen === 'rejected' ? '手机已拒绝配对'
-                  : screen === 'replaced' ? '这台浏览器的授权已失效'
+                  : screen === 'replaced' ? '这台设备的授权已失效'
                     : screen === 'insecure' ? '此地址无法安全配对'
                     : '暂时无法连接'
             }
             message={
               (screen === 'error' || screen === 'insecure') ? errorMessage
-                : screen === 'replaced' ? 'Android Master 已撤销这台浏览器。重新配对会再次请求手机确认。'
+                : screen === 'replaced' ? '重新连接后，请用手机扫描新二维码并确认。'
                   : '生成新的二维码后，再用 Android Master 扫描确认。'
             }
-            onRetry={() => void (retryBootstrap ? createBootstrapSession() : retryRebind ? createRebindSession() : createSession())}
+            onRetry={retry}
+            retryLabel={screen === 'replaced' ? '重新连接' : retryAction === 'restore' ? '重试连接' : '生成新的配对码'}
             retryAfterSeconds={screen === 'error' ? retryAfterSeconds : 0}
             retryAllowed={screen !== 'insecure'}
           />
@@ -576,7 +611,12 @@ function App() {
 
 type HistoryAccess = { device_id: string, allowed: boolean, status: string }
 
-function TimelineApp({ authSession, onSessionInvalid, onRebindPhone }: { authSession: AuthSession, onSessionInvalid: () => void, onRebindPhone: () => void }) {
+function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebindPhone }: {
+  authSession: AuthSession
+  onSessionInvalid: () => void
+  onSessionChanged: (session: AuthSession) => void
+  onRebindPhone: () => void
+}) {
   const [editing, setEditing] = useState<TimelineMessage | null>(null)
   const savedDraft = useRef('')
   const [selecting, setSelecting] = useState(false)
@@ -659,10 +699,6 @@ function TimelineApp({ authSession, onSessionInvalid, onRebindPhone }: { authSes
   }, [])
 
   useEffect(() => {
-    void request<HistoryAccess>('/api/v1/history').then(reconcileHistory).catch(() => {})
-  }, [reconcileHistory])
-
-  useEffect(() => {
     setSelectedIDs((current) => new Set([...current].filter((id) => messages.some((message) => message.id === id))))
   }, [messages])
 
@@ -699,13 +735,40 @@ function TimelineApp({ authSession, onSessionInvalid, onRebindPhone }: { authSes
     if (atBottom) setUnreadCount(0)
   }, [])
 
+  const active = useRef(true)
+  useEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
+
   const handleAuthError = useCallback((error: unknown) => {
     if (error instanceof ApiError && error.status === 401) {
-      onSessionInvalid()
+      if (active.current) onSessionInvalid()
       return true
     }
     return false
   }, [onSessionInvalid])
+
+  const temporary = authSession.authorization_mode === 'temporary'
+  const expiresAt = Date.parse(authSession.authorization_expires_at ?? '')
+  useEffect(() => {
+    if (!temporary) return
+    // The server enforces expiry. Also dismiss cached content when offline.
+    const delay = expiresAt - Date.now()
+    if (!Number.isFinite(delay) || delay <= 0) {
+      onSessionInvalid()
+      return
+    }
+    const timer = window.setTimeout(onSessionInvalid, delay)
+    const checkExpiry = () => { if (Date.now() >= expiresAt) onSessionInvalid() }
+    window.addEventListener('pageshow', checkExpiry)
+    document.addEventListener('visibilitychange', checkExpiry)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('pageshow', checkExpiry)
+      document.removeEventListener('visibilitychange', checkExpiry)
+    }
+  }, [temporary, expiresAt, onSessionInvalid])
 
   const acceptCreatedMessage = useCallback((createdMessage: TimelineMessage) => {
     if (knownMessageIDsRef.current.has(createdMessage.id)) return
@@ -777,7 +840,10 @@ function TimelineApp({ authSession, onSessionInvalid, onRebindPhone }: { authSes
     synchronizingRef.current = true
     bufferedEventsRef.current = []
     try {
-      await request<HistoryAccess>('/api/v1/history', { signal }).then(reconcileHistory).catch(() => {})
+      await request<HistoryAccess>('/api/v1/history', { signal }).then(reconcileHistory).catch(error => {
+        if (error instanceof ApiError && error.status === 401) throw error
+      })
+      if (signal?.aborted) return
       const epoch = accessEpoch.current
       const page = await request<MessagePage>('/api/v1/messages?limit=50', { signal })
       if (epoch !== accessEpoch.current || signal?.aborted) return
@@ -797,11 +863,12 @@ function TimelineApp({ authSession, onSessionInvalid, onRebindPhone }: { authSes
         if (incomingCount > 0) setUnreadCount((current) => current + incomingCount)
       }
     } catch (error) {
-      if (isAbort(error) || handleAuthError(error)) return
+      if (signal?.aborted || isAbort(error) || handleAuthError(error)) return
       setErrorMessage(error instanceof Error ? error.message : '无法加载时间线。')
     } finally {
-      setInitialLoading(false)
       synchronizingRef.current = false
+      if (signal?.aborted) return
+      setInitialLoading(false)
       const buffered = bufferedEventsRef.current
       bufferedEventsRef.current = []
       const epoch = accessEpoch.current
@@ -811,15 +878,53 @@ function TimelineApp({ authSession, onSessionInvalid, onRebindPhone }: { authSes
 
   useEffect(() => {
     const controller = new AbortController()
-    void loadLatest(controller.signal)
-    return () => controller.abort()
-  }, [loadLatest])
-
-  useEffect(() => {
     let disposed = false
     let socket: WebSocket | null = null
     let retryTimer = 0
     let retryAttempt = 0
+    let refreshQueued = false
+
+    // Always reconcile after subscribing. The first snapshot may have been
+    // taken before the socket was live, even when it is still downloading.
+    const refresh = async () => {
+      if (synchronizingRef.current) {
+        refreshQueued = true
+        return
+      }
+      do {
+        refreshQueued = false
+        await loadLatest(controller.signal)
+      } while (!disposed && refreshQueued)
+    }
+
+    const scheduleReconnect = () => {
+      if (disposed) return
+      setConnection('offline')
+      const delay = Math.min(10_000, 800 * 2 ** retryAttempt++)
+      retryTimer = window.setTimeout(reconnect, delay)
+    }
+
+    const reconnect = async () => {
+      if (disposed || socket) return
+      window.clearTimeout(retryTimer)
+      retryTimer = 0
+      // An offline device misses the revocation event. A failed WebSocket
+      // handshake alone cannot distinguish a 401 from an ordinary outage.
+      try {
+        const session = await request<AuthSession>('/api/v1/auth/session', {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+        })
+        if (disposed) return
+        if (session.device_id !== authSession.device_id) {
+          onSessionChanged(session)
+          return
+        }
+        connect()
+      } catch (error) {
+        if (!disposed && !handleAuthError(error)) scheduleReconnect()
+      }
+    }
+    const resume = () => { if (retryTimer) void reconnect() }
 
     const connect = () => {
       if (disposed) return
@@ -827,15 +932,18 @@ function TimelineApp({ authSession, onSessionInvalid, onRebindPhone }: { authSes
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
       socket = new WebSocket(`${protocol}//${window.location.host}/ws`)
       socket.onopen = () => {
+        if (disposed) return
         retryAttempt = 0
         setConnection('connected')
-        if (!synchronizingRef.current) void loadLatest()
+        void refresh()
       }
       socket.onmessage = (messageEvent) => {
+        if (disposed) return
         try {
           const event = JSON.parse(String(messageEvent.data)) as RealtimeEnvelope
           if (isRevocationEvent(event.type, event.data, authSession.device_id)) {
             disposed = true
+            controller.abort()
             socket?.close()
             applyRealtimeEvent(event)
           } else if (synchronizingRef.current) {
@@ -849,21 +957,24 @@ function TimelineApp({ authSession, onSessionInvalid, onRebindPhone }: { authSes
       }
       socket.onerror = () => setConnection('offline')
       socket.onclose = () => {
-        if (disposed) return
-        setConnection('offline')
-        const delay = Math.min(10_000, 800 * 2 ** retryAttempt)
-        retryAttempt += 1
-        retryTimer = window.setTimeout(connect, delay)
+        socket = null
+        scheduleReconnect()
       }
     }
 
+    void refresh()
     connect()
+    window.addEventListener('online', resume)
+    window.addEventListener('pageshow', resume)
     return () => {
       disposed = true
+      controller.abort()
+      window.removeEventListener('online', resume)
+      window.removeEventListener('pageshow', resume)
       window.clearTimeout(retryTimer)
       socket?.close()
     }
-  }, [applyRealtimeEvent, loadLatest])
+  }, [applyRealtimeEvent, loadLatest, handleAuthError, authSession.device_id, onSessionChanged])
 
   const loadOlder = async () => {
     if (!nextBefore || loadingOlder) return
@@ -1241,7 +1352,11 @@ function TimelineApp({ authSession, onSessionInvalid, onRebindPhone }: { authSes
           <ThemeSwitch />
         </div>
         <div className="timeline-actions">
-          <button className="batch-action" type="button" onClick={onRebindPhone}>重新绑定手机</button>
+          {temporary ? (
+            <span className="temporary-access">临时授权 · {new Date(expiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 到期</span>
+          ) : (
+            <button className="batch-action" type="button" onClick={onRebindPhone}>重新绑定手机</button>
+          )}
           <button className="batch-action lan-mode-command" type="button" onClick={() => setLanOpen(true)}>
             <LanTransferIcon /><span>局域网快传</span>
           </button>
@@ -1284,7 +1399,7 @@ function TimelineApp({ authSession, onSessionInvalid, onRebindPhone }: { authSes
 
       <main className="timeline-main">
         <section ref={timelineListRef} className="timeline-list" aria-live="polite" onScroll={handleTimelineScroll}>
-          {history && !history.allowed && <div className="history-notice" role="status"><span>{history.status === 'pending' ? '已向手机申请，等待同意' : history.status === 'rejected' ? '手机已拒绝申请，更早的消息需重新授权' : '更早的消息需经手机授权'}</span><button className="batch-action" disabled={historyBusy || history.status === 'pending'} onClick={() => void requestHistory()}>申请查看历史</button></div>}
+          {!temporary && history && !history.allowed && <div className="history-notice" role="status"><span>{history.status === 'pending' ? '已向手机申请，等待同意' : history.status === 'rejected' ? '手机已拒绝申请，更早的消息需重新授权' : '更早的消息需经手机授权'}</span><button className="batch-action" disabled={historyBusy || history.status === 'pending'} onClick={() => void requestHistory()}>申请查看历史</button></div>}
           {nextBefore && (
             <button className="load-older" type="button" onClick={() => void loadOlder()} disabled={loadingOlder}>
               {loadingOlder ? '正在加载…' : '加载更早消息'}
@@ -1845,12 +1960,14 @@ function RetryState({
   title,
   message,
   onRetry,
+  retryLabel,
   retryAfterSeconds = 0,
   retryAllowed = true,
 }: {
   title: string
   message: string
   onRetry: () => void
+  retryLabel: string
   retryAfterSeconds?: number
   retryAllowed?: boolean
 }) {
@@ -1862,7 +1979,7 @@ function RetryState({
       <p>{message}</p>
       {retryAllowed && (
         <button className="primary-button" type="button" disabled={retryAfterSeconds > 0} onClick={onRetry}>
-          {retryAfterSeconds > 0 ? `${retryAfterSeconds} 秒后可重试` : '生成新的配对码'}
+          {retryAfterSeconds > 0 ? `${retryAfterSeconds} 秒后可重试` : retryLabel}
         </button>
       )}
     </section>

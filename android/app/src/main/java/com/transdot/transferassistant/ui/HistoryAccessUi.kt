@@ -37,7 +37,6 @@ internal fun HistoryAccessSection() {
     LaunchedEffect(session.deviceId, revision, resumeTick) { refresh() }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("浏览器历史权限", style = MaterialTheme.typography.titleMedium)
-        Text("新浏览器只看得到授权后的消息。允许后可查看全部历史。", style = MaterialTheme.typography.bodySmall)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         devices.forEach { device ->

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"transdot.local/transfer-assistant/server/internal/devices"
 )
 
 type viewerKey struct{}
@@ -23,12 +25,13 @@ func visibility(ctx context.Context) string {
 		return "1=1"
 	}
 	// IDs are generated UUIDs, but binding through a hex literal also supports test IDs safely.
-	return fmt.Sprintf(`EXISTS (SELECT 1 FROM devices viewer WHERE viewer.id=CAST(X'%x' AS TEXT) AND viewer.revoked_at IS NULL AND
- (viewer.device_type='android_master' OR viewer.history_allowed=1 OR EXISTS
+	return fmt.Sprintf(`EXISTS (SELECT 1 FROM active_devices viewer WHERE viewer.id=CAST(X'%x' AS TEXT) AND
+ (viewer.device_type='android_master' OR (viewer.authorization_mode='trusted' AND viewer.history_allowed=1) OR EXISTS
  (SELECT 1 FROM message_order mo WHERE mo.message_id=m.id AND mo.sequence>viewer.history_boundary)))`, []byte(id))
 }
 
 var ErrConflict = errors.New("message was modified by another device")
+var ErrTemporaryAccess = errors.New("temporary devices cannot request or access history")
 var ErrNotText = errors.New("only text messages can be edited")
 
 func (s *Service) Edit(ctx context.Context, id, content string, revision int) (Message, error) {
@@ -75,6 +78,7 @@ func (s *Service) Edit(ctx context.Context, id, content string, revision int) (M
 }
 
 type HistoryAccess struct {
+	devices.Authorization
 	DeviceID    string  `json:"device_id"`
 	DisplayName string  `json:"display_name"`
 	CreatedAt   string  `json:"created_at"`
@@ -83,24 +87,34 @@ type HistoryAccess struct {
 	RequestedAt *string `json:"requested_at"`
 }
 
+const historySelect = `SELECT id,display_name,created_at,history_allowed,history_request,history_requested_at,
+	authorization_mode,authorization_expires_at FROM active_devices WHERE device_type='windows_browser'`
+
+func scanHistory(scan func(...any) error) (HistoryAccess, error) {
+	var a HistoryAccess
+	var expiry sql.NullInt64
+	err := scan(&a.DeviceID, &a.DisplayName, &a.CreatedAt, &a.Allowed, &a.Status, &a.RequestedAt, &a.Mode, &expiry)
+	a.ExpiresAt = devices.ExpiryTime(expiry)
+	return a, err
+}
+
 func (s *Service) History(ctx context.Context, id string) (HistoryAccess, error) {
-	var access HistoryAccess
-	err := s.db.QueryRowContext(ctx, `SELECT id,display_name,created_at,history_allowed,history_request,history_requested_at FROM devices WHERE id=? AND device_type='windows_browser' AND revoked_at IS NULL`, id).Scan(&access.DeviceID, &access.DisplayName, &access.CreatedAt, &access.Allowed, &access.Status, &access.RequestedAt)
+	access, err := scanHistory(s.db.QueryRowContext(ctx, historySelect+" AND id=?", id).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return access, ErrNotFound
 	}
 	return access, err
 }
 func (s *Service) Histories(ctx context.Context) ([]HistoryAccess, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,display_name,created_at,history_allowed,history_request,history_requested_at FROM devices WHERE device_type='windows_browser' AND revoked_at IS NULL ORDER BY history_request='pending' DESC,created_at DESC`)
+	rows, err := s.db.QueryContext(ctx, historySelect+" ORDER BY history_request='pending' DESC,created_at DESC")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	result := []HistoryAccess{}
 	for rows.Next() {
-		var a HistoryAccess
-		if err = rows.Scan(&a.DeviceID, &a.DisplayName, &a.CreatedAt, &a.Allowed, &a.Status, &a.RequestedAt); err != nil {
+		a, err := scanHistory(rows.Scan)
+		if err != nil {
 			return nil, err
 		}
 		result = append(result, a)
@@ -108,8 +122,10 @@ func (s *Service) Histories(ctx context.Context) ([]HistoryAccess, error) {
 	return result, rows.Err()
 }
 func (s *Service) RequestHistory(ctx context.Context, id string) (HistoryAccess, error) {
-	if _, err := s.History(ctx, id); err != nil {
+	if a, err := s.History(ctx, id); err != nil {
 		return HistoryAccess{}, err
+	} else if a.Mode == devices.Temporary {
+		return HistoryAccess{}, ErrTemporaryAccess
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE devices SET history_request='pending',history_requested_at=? WHERE id=? AND history_allowed=0 AND history_request!='pending'`, formatTime(s.now()), id)
 	if err != nil {
@@ -118,8 +134,10 @@ func (s *Service) RequestHistory(ctx context.Context, id string) (HistoryAccess,
 	return s.History(ctx, id)
 }
 func (s *Service) DecideHistory(ctx context.Context, id, decision string) error {
-	if _, err := s.History(ctx, id); err != nil {
+	if a, err := s.History(ctx, id); err != nil {
 		return err
+	} else if a.Mode == devices.Temporary {
+		return ErrTemporaryAccess
 	}
 	var allowed bool
 	var status string
@@ -144,7 +162,7 @@ func (s *Service) CanReadFile(ctx context.Context, id string) bool {
 }
 func (s *Service) CanReadSequence(ctx context.Context, id string, sequence int64) bool {
 	var allowed bool
-	err := s.db.QueryRowContext(ctx, `SELECT device_type='android_master' OR history_allowed=1 OR ? > history_boundary FROM devices WHERE id=? AND revoked_at IS NULL`, sequence, id).Scan(&allowed)
+	err := s.db.QueryRowContext(ctx, `SELECT device_type='android_master' OR (authorization_mode='trusted' AND history_allowed=1) OR ? > history_boundary FROM active_devices WHERE id=?`, sequence, id).Scan(&allowed)
 	return err == nil && allowed
 }
 func (s *Service) Sequence(ctx context.Context, id string) int64 {

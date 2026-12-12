@@ -190,6 +190,12 @@ footer { min-height: 68px; display: flex; align-items: center; justify-content: 
   border-bottom: 1px solid var(--border);
 }
 
+.temporary-access {
+  color: var(--text-secondary);
+  font-size: 13px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 .timeline-actions {
   display: flex;
   align-items: center;

@@ -53,10 +53,26 @@ func websocketEndpoint(
 		go readWebsocket(connection, device, hub, lanBroker, readDone, connectionID)
 		pingTicker := time.NewTicker(30 * time.Second)
 		defer pingTicker.Stop()
+		var expires <-chan time.Time
+		if device.ExpiresAt != nil {
+			timer := time.NewTimer(time.Until(*device.ExpiresAt))
+			defer timer.Stop()
+			expires = timer.C
+		}
 
 		for {
 			select {
+			case <-expires:
+				_ = writeWebsocketEvent(connection, realtime.Event{
+					EventID: uuid.NewString(), Type: "device.expired", Timestamp: time.Now().UTC(),
+					Data: map[string]string{"id": device.ID},
+				})
+				_ = connection.Close(websocket.StatusPolicyViolation, "device authorization expired")
+				return
 			case event := <-subscription.Events():
+				if device.ExpiresAt != nil && !time.Now().Before(*device.ExpiresAt) {
+					continue
+				}
 				if len(services) > 0 {
 					if access, ok := services[0].(*messages.Service); ok && !visibleEvent(r.Context(), access, device, event) {
 						continue
@@ -92,6 +108,9 @@ func readWebsocket(connection *websocket.Conn, device deviceauth.Device, hub *re
 		if err != nil {
 			done <- err
 			return
+		}
+		if device.ExpiresAt != nil && !time.Now().Before(*device.ExpiresAt) {
+			continue
 		}
 		if broker == nil || messageType != websocket.MessageText {
 			continue

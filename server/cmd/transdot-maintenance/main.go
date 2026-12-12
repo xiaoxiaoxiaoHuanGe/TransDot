@@ -26,7 +26,7 @@ func run(ctx context.Context, args []string) error {
 	flags.SetOutput(os.Stderr)
 	dataDir := flags.String("data-dir", "", "TransDot data directory")
 	jsonOutput := flags.Bool("json", false, "emit JSON")
-	maxSchema := flags.Int("max-schema", 12, "maximum supported schema version")
+	maxSchema := flags.Int("max-schema", 13, "maximum supported schema version")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}

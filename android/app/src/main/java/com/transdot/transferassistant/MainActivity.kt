@@ -383,6 +383,7 @@ private fun PairingContent(
             onQRCode = pairingViewModel::onQRCodeScanned,
             onScannerError = pairingViewModel::reportScannerError,
             onConfirmBrowserPairing = pairingViewModel::confirmBrowserPairing,
+            onSelectAuthorization = pairingViewModel::selectAuthorization,
             onCancelBrowserPairing = pairingViewModel::cancelBrowserPairing,
             onConfirmReplacement = pairingViewModel::confirmReplacement,
             onCancelReplacement = pairingViewModel::cancelReplacement,

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"transdot.local/transfer-assistant/server/internal/deviceauth"
+	"transdot.local/transfer-assistant/server/internal/devices"
 	"transdot.local/transfer-assistant/server/internal/rebind"
 )
 
@@ -137,7 +138,11 @@ func authenticateBrowser(w http.ResponseWriter, r *http.Request, auth deviceAuth
 		return deviceauth.Device{}, false
 	}
 	device, err := auth.Authenticate(r.Context(), cookie.Value, deviceauth.WindowsBrowser)
-	if !handleAuthenticationError(w, err, logger) {
+	if !handleBrowserAuthenticationError(w, err, logger) {
+		return deviceauth.Device{}, false
+	}
+	if device.Mode == devices.Temporary {
+		writeError(w, http.StatusForbidden, "TEMPORARY_DEVICE_RESTRICTED", "Phone rebinding requires a trusted device.")
 		return deviceauth.Device{}, false
 	}
 	return device, true

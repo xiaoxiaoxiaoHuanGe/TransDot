@@ -60,7 +60,7 @@ export function applyDeviceDisplayName<T extends { source_device_id: string, sou
 
 export function isRevocationEvent(eventType: string, data: unknown, currentDeviceID: string): boolean {
   if (eventType === 'device.replaced') return true
-  if (eventType !== 'device.revoked' || typeof data !== 'object' || data === null) return false
+  if ((eventType !== 'device.revoked' && eventType !== 'device.expired') || typeof data !== 'object' || data === null) return false
   return (data as { id?: unknown }).id === currentDeviceID
 }
 

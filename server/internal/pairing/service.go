@@ -36,9 +36,10 @@ const (
 var (
 	ErrNotInitialized      = errors.New("server has no Android master")
 	ErrInvalidPairing      = errors.New("pairing credential is invalid")
+	ErrInvalidMode         = errors.New("invalid pairing authorization mode")
 	ErrPairingExpired      = errors.New("pairing session is expired")
 	ErrReplacementRequired = errors.New("an active Windows browser must be replaced")
-	ErrBrowserLimitReached  = errors.New("maximum active browser device count reached")
+	ErrBrowserLimitReached = errors.New("maximum active browser device count reached")
 )
 
 type Session struct {
@@ -51,23 +52,25 @@ type Session struct {
 }
 
 type Credential struct {
-	SessionID string
-	QRSecret  string
-	Code      string
+	AuthorizationMode string
+	SessionID         string
+	QRSecret          string
+	Code              string
 }
 
 type PollResult struct {
-	Status       string
-	BrowserToken string
+	Status       string `json:"status"`
+	BrowserToken string `json:"-"`
+	devices.Authorization
 }
 
 type Service struct {
-	db               *sql.DB
-	ttl              time.Duration
-	random           io.Reader
-	now              func() time.Time
-	maxBrowsers      int
-	publish          func(string, any)
+	db          *sql.DB
+	ttl         time.Duration
+	random      io.Reader
+	now         func() time.Time
+	maxBrowsers int
+	publish     func(string, any)
 }
 
 func NewService(db *sql.DB, ttl time.Duration, maxBrowsers int, publish func(string, any)) *Service {
@@ -140,6 +143,10 @@ func (s *Service) Create(ctx context.Context, deviceName string) (Session, error
 }
 
 func (s *Service) Approve(ctx context.Context, credential Credential, masterDeviceID string, _ bool) error {
+	mode := credential.AuthorizationMode
+	if mode != "" && mode != devices.Trusted && mode != devices.Temporary {
+		return ErrInvalidMode
+	}
 	now := s.now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -154,8 +161,8 @@ func (s *Service) Approve(ctx context.Context, credential Credential, masterDevi
 
 	var activeBrowsers int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM devices
-		WHERE device_type = 'windows_browser' AND revoked_at IS NULL
+		SELECT COUNT(*) FROM active_devices
+		WHERE device_type = 'windows_browser'
 	`).Scan(&activeBrowsers); err != nil {
 		return fmt.Errorf("count active Windows browsers: %w", err)
 	}
@@ -163,13 +170,18 @@ func (s *Service) Approve(ctx context.Context, credential Credential, masterDevi
 		return ErrBrowserLimitReached
 	}
 
-	if _, err := tx.ExecContext(ctx, `
+	// A retry may confirm the original decision but may never change its mode.
+	result, err := tx.ExecContext(ctx, `
 		UPDATE pairing_sessions
 		SET status = 'approved',
-		    approved_by_device_id = ?, approved_at = ?
-		WHERE id = ? AND status IN ('pending', 'approved')
-	`, masterDeviceID, formatTime(now), session.id); err != nil {
+		    approved_by_device_id = ?, approved_at = ?, authorization_mode = NULLIF(?, '')
+		WHERE id = ? AND (status = 'pending' OR (status='approved' AND COALESCE(authorization_mode, '')=?))
+	`, masterDeviceID, formatTime(now), mode, session.id, mode)
+	if err != nil {
 		return fmt.Errorf("approve pairing session: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return ErrInvalidPairing
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -220,14 +232,15 @@ func (s *Service) Poll(ctx context.Context, sessionID, browserToken string) (Pol
 	var status, expiresAtRaw string
 	var storedBrowserHash []byte
 	var requestedDeviceName string
+	var mode string
 	var browserDeviceID sql.NullString
 	err = tx.QueryRowContext(ctx, `
 		SELECT status, expires_at, browser_token_hash,
-		       requested_device_name, browser_device_id
+		       requested_device_name, browser_device_id, COALESCE(authorization_mode, '')
 		FROM pairing_sessions WHERE id = ?
 	`, sessionID).Scan(
 		&status, &expiresAtRaw, &storedBrowserHash,
-		&requestedDeviceName, &browserDeviceID,
+		&requestedDeviceName, &browserDeviceID, &mode,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PollResult{}, ErrInvalidPairing
@@ -265,19 +278,20 @@ func (s *Service) Poll(ctx context.Context, sessionID, browserToken string) (Pol
 		if !browserDeviceID.Valid {
 			return PollResult{}, ErrInvalidPairing
 		}
-		var active int
-		if err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM devices
-			WHERE id = ? AND token_hash = ? AND revoked_at IS NULL
-		`, browserDeviceID.String, providedHash[:]).Scan(&active); err != nil {
-			return PollResult{}, fmt.Errorf("verify consumed browser device: %w", err)
-		}
-		if active != 1 {
+		var expiry sql.NullInt64
+		err := tx.QueryRowContext(ctx, `
+			SELECT authorization_mode, authorization_expires_at FROM active_devices
+			WHERE id = ? AND token_hash = ?
+		`, browserDeviceID.String, providedHash[:]).Scan(&mode, &expiry)
+		if errors.Is(err, sql.ErrNoRows) {
 			return PollResult{Status: StatusRejected}, nil
 		}
-		return PollResult{Status: StatusApproved, BrowserToken: browserToken}, nil
+		if err != nil {
+			return PollResult{}, fmt.Errorf("verify consumed browser device: %w", err)
+		}
+		return PollResult{Status: StatusApproved, BrowserToken: browserToken, Authorization: devices.Authorization{Mode: mode, ExpiresAt: devices.ExpiryTime(expiry)}}, nil
 	case StatusApproved:
-		return s.consumeApprovedSession(ctx, tx, sessionID, providedHash[:], browserToken, requestedDeviceName, now)
+		return s.consumeApprovedSession(ctx, tx, sessionID, providedHash[:], browserToken, requestedDeviceName, mode, now)
 	default:
 		return PollResult{}, fmt.Errorf("unknown pairing status %q", status)
 	}
@@ -412,12 +426,13 @@ func (s *Service) consumeApprovedSession(
 	browserTokenHash []byte,
 	browserToken string,
 	requestedDeviceName string,
+	mode string,
 	now time.Time,
 ) (PollResult, error) {
 	var activeBrowsers int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM devices
-		WHERE device_type = 'windows_browser' AND revoked_at IS NULL
+		SELECT COUNT(*) FROM active_devices
+		WHERE device_type = 'windows_browser'
 	`).Scan(&activeBrowsers); err != nil {
 		return PollResult{}, fmt.Errorf("count browsers during pairing consumption: %w", err)
 	}
@@ -436,10 +451,20 @@ func (s *Service) consumeApprovedSession(
 	}
 
 	browserDeviceID := uuid.NewString()
+	// Legacy approvals keep long-lived access without implicitly granting history.
+	allowHistory := mode == devices.Trusted
+	if mode == "" {
+		mode = devices.Trusted
+	}
+	var expiry sql.NullInt64
+	if mode == devices.Temporary {
+		expiry = sql.NullInt64{Valid: true, Int64: now.Add(time.Hour).UnixMilli()}
+	}
+	auth := devices.Authorization{Mode: mode, ExpiresAt: devices.ExpiryTime(expiry)}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO devices (id, device_type, token_hash, display_name)
-		VALUES (?, 'windows_browser', ?, ?)
-	`, browserDeviceID, browserTokenHash, requestedDeviceName); err != nil {
+		INSERT INTO devices (id, device_type, token_hash, display_name, authorization_mode, authorization_expires_at, history_allowed)
+		VALUES (?, 'windows_browser', ?, ?, ?, ?, ?)
+	`, browserDeviceID, browserTokenHash, requestedDeviceName, mode, expiry, allowHistory); err != nil {
 		return PollResult{}, fmt.Errorf("create Windows browser device: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -453,10 +478,10 @@ func (s *Service) consumeApprovedSession(
 		return PollResult{}, fmt.Errorf("commit pairing consumption: %w", err)
 	}
 	if s.publish != nil {
-		s.publish("device.created", map[string]string{"id": browserDeviceID, "display_name": requestedDeviceName})
+		s.publish("device.created", map[string]any{"id": browserDeviceID, "display_name": requestedDeviceName, "authorization_mode": mode, "authorization_expires_at": auth.ExpiresAt})
 	}
 
-	return PollResult{Status: StatusApproved, BrowserToken: browserToken}, nil
+	return PollResult{Status: StatusApproved, BrowserToken: browserToken, Authorization: auth}, nil
 }
 
 func (s *Service) expireOldSessions(ctx context.Context, now time.Time) error {

@@ -17,6 +17,8 @@ data class BrowserDevice(
     val displayName: String,
     val createdAt: String,
     val lastSeenAt: String?,
+    val authorizationMode: String? = null,
+    val authorizationExpiresAt: String? = null,
 )
 
 data class BrowserDeviceList(
@@ -127,8 +129,19 @@ private fun parseBrowserDevice(rawValue: String): BrowserDevice {
         displayName = json.getString("display_name"),
         createdAt = json.getString("created_at"),
         lastSeenAt = if (json.isNull("last_seen_at")) null else json.optString("last_seen_at").takeIf(String::isNotBlank),
+        authorizationMode = if (json.isNull("authorization_mode")) null else json.optString("authorization_mode"),
+        authorizationExpiresAt = if (json.isNull("authorization_expires_at")) null else json.optString("authorization_expires_at").takeIf(String::isNotBlank),
     )
 }
+
+internal fun browserAuthorizationLabel(device: BrowserDevice, zoneId: ZoneId = ZoneId.systemDefault()): String? =
+    when (device.authorizationMode) {
+        PairingAuthorization.Temporary.wireValue -> device.authorizationExpiresAt?.let {
+            "临时 · ${browserAuthorizedLabel(it, zoneId)} 到期"
+        } ?: "临时授权"
+        PairingAuthorization.Trusted.wireValue -> "长期信任"
+        else -> null
+    }
 
 internal fun browserLastSeenLabel(lastSeenAt: String?, now: String, zoneId: ZoneId = ZoneId.systemDefault()): String {
     if (lastSeenAt == null) return "刚刚授权"

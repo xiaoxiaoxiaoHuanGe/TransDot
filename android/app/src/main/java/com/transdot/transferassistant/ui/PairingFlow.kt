@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +24,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -32,6 +35,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -56,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.transdot.transferassistant.R
+import com.transdot.transferassistant.data.PairingAuthorization
 import com.transdot.transferassistant.ui.components.AppStatusPanel
 import com.transdot.transferassistant.ui.components.AppTopBar
 import com.transdot.transferassistant.ui.components.StatusTone
@@ -72,6 +78,7 @@ fun PairingFlow(
     onQRCode: (String) -> Unit,
     onScannerError: (String) -> Unit,
     onConfirmBrowserPairing: () -> Unit = {},
+    onSelectAuthorization: (PairingAuthorization) -> Unit = {},
     onCancelBrowserPairing: () -> Unit = {},
     onConfirmReplacement: () -> Unit,
     onCancelReplacement: () -> Unit,
@@ -104,13 +111,39 @@ fun PairingFlow(
     }
 
     state.pairingDeviceName?.let { deviceName ->
+        val mode = state.authorization
+        val retry = mode == null && state.errorMessage != null
         AlertDialog(
             onDismissRequest = onCancelBrowserPairing,
-            title = { Text("添加浏览器？") },
-            text = { Text("将授权“$deviceName”访问当前服务器。现有浏览器不会受影响。") },
+            title = { Text("授权设备") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(AppSpacing.medium)) {
+                    Text(deviceName, style = MaterialTheme.typography.titleMedium)
+                    when (mode) {
+                        null -> if (retry) {
+                            Text(state.errorMessage.orEmpty(), color = MaterialTheme.colorScheme.error)
+                        } else {
+                            CircularProgressIndicator(Modifier.size(24.dp))
+                        }
+                        PairingAuthorization.Legacy -> Text("旧版服务器仅支持长期授权，不会自动到期。")
+                        else -> Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(AppSpacing.small)) {
+                            AuthorizationChoice("临时 1 小时", "仅可查看授权后的新内容", mode == PairingAuthorization.Temporary) {
+                                onSelectAuthorization(PairingAuthorization.Temporary)
+                            }
+                            AuthorizationChoice("长期信任", "可查看全部历史", mode == PairingAuthorization.Trusted) {
+                                onSelectAuthorization(PairingAuthorization.Trusted)
+                            }
+                        }
+                    }
+                }
+            },
             confirmButton = {
-                Button(onClick = onConfirmBrowserPairing, enabled = !state.isSubmitting) {
-                    Text(if (state.isSubmitting) "添加中" else "添加浏览器")
+                Button(onClick = onConfirmBrowserPairing, enabled = !state.isSubmitting && (mode != null || retry)) {
+                    Text(when {
+                        retry -> "重试"
+                        mode == PairingAuthorization.Legacy -> "长期授权"
+                        else -> "确认授权"
+                    })
                 }
             },
             dismissButton = {
@@ -151,6 +184,26 @@ fun PairingFlow(
             confirmButton = { Button(onClick = onConfirmRebind, enabled = !state.isSubmitting) { Text("确认重绑定") } },
             dismissButton = { TextButton(onClick = onCancelRebind, enabled = !state.isSubmitting) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+private fun AuthorizationChoice(title: String, summary: String, selected: Boolean, onSelect: () -> Unit) {
+    val shape = MaterialTheme.shapes.medium
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(AppSpacing.medium),
+        horizontalArrangement = Arrangement.spacedBy(AppSpacing.medium),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Column {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -288,7 +341,7 @@ private fun ManualCodeScreen(
                     strokeWidth = 2.dp,
                 )
             } else {
-                Text("确认配对")
+                Text("下一步")
             }
         }
         TextButton(
@@ -332,12 +385,12 @@ private fun PairingSuccessScreen(onBack: () -> Unit) {
                     }
                 }
                 Text(
-                    "浏览器添加成功",
+                    "已授权",
                     modifier = Modifier.semantics { heading() },
                     style = MaterialTheme.typography.headlineMedium,
                 )
                 Text(
-                    "电脑已获得安全浏览器凭据，其他已授权浏览器不会受影响。",
+                    "请在电脑上确认连接。",
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyLarge,

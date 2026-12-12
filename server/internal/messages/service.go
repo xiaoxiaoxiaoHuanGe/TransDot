@@ -35,18 +35,19 @@ var (
 )
 
 type Message struct {
-	Revision          int         `json:"revision"`
-	EditedAt          *time.Time  `json:"edited_at,omitempty"`
-	ID                string      `json:"id"`
-	Type              string      `json:"type"`
-	BatchID           *string     `json:"batch_id"`
-	SourceDeviceID    string      `json:"source_device_id"`
-	SourceDeviceType  string      `json:"source_device_type"`
-	SourceDeviceName  string      `json:"source_device_name"`
-	TextContent       *string     `json:"text_content"`
-	CreatedAt         time.Time   `json:"created_at"`
-	MetadataExpiresAt *time.Time  `json:"metadata_expires_at"`
-	File              *Attachment `json:"file,omitempty"`
+	Revision                int         `json:"revision"`
+	EditedAt                *time.Time  `json:"edited_at,omitempty"`
+	ID                      string      `json:"id"`
+	Type                    string      `json:"type"`
+	BatchID                 *string     `json:"batch_id"`
+	SourceDeviceID          string      `json:"source_device_id"`
+	SourceDeviceType        string      `json:"source_device_type"`
+	SourceDeviceName        string      `json:"source_device_name"`
+	SourceAuthorizationMode string      `json:"source_authorization_mode"`
+	TextContent             *string     `json:"text_content"`
+	CreatedAt               time.Time   `json:"created_at"`
+	MetadataExpiresAt       *time.Time  `json:"metadata_expires_at"`
+	File                    *Attachment `json:"file,omitempty"`
 }
 
 type Attachment struct {
@@ -112,8 +113,8 @@ func (s *Service) CreateText(ctx context.Context, sourceDeviceID, content string
 		return Message{}, fmt.Errorf("index text message: %w", err)
 	}
 
-	var sourceDeviceType, sourceDeviceName string
-	if err := tx.QueryRowContext(ctx, `SELECT device_type, display_name FROM devices WHERE id = ?`, sourceDeviceID).Scan(&sourceDeviceType, &sourceDeviceName); err != nil {
+	var sourceDeviceType, sourceDeviceName, sourceMode string
+	if err := tx.QueryRowContext(ctx, `SELECT device_type, display_name, authorization_mode FROM active_devices WHERE id = ?`, sourceDeviceID).Scan(&sourceDeviceType, &sourceDeviceName, &sourceMode); err != nil {
 		return Message{}, fmt.Errorf("read source device type: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -121,13 +122,14 @@ func (s *Service) CreateText(ctx context.Context, sourceDeviceID, content string
 	}
 
 	return Message{
-		ID:               messageID,
-		Type:             TypeText,
-		SourceDeviceID:   sourceDeviceID,
-		SourceDeviceType: sourceDeviceType,
-		SourceDeviceName: sourceDeviceName,
-		TextContent:      &content,
-		CreatedAt:        now,
+		ID:                      messageID,
+		Type:                    TypeText,
+		SourceDeviceID:          sourceDeviceID,
+		SourceDeviceType:        sourceDeviceType,
+		SourceDeviceName:        sourceDeviceName,
+		SourceAuthorizationMode: sourceMode,
+		TextContent:             &content,
+		CreatedAt:               now,
 	}, nil
 }
 
@@ -140,7 +142,7 @@ func (s *Service) List(ctx context.Context, before string, limit int) (Page, err
 	}
 
 	query := `
-		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name,
+		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
 		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
 		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
 		       f.expires_at, f.expired_reason, f.thumbnail_key
@@ -221,7 +223,7 @@ func (s *Service) Search(ctx context.Context, queryText string) ([]Message, erro
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name,
+		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
 		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
 		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
 		       f.expires_at, f.expired_reason, f.thumbnail_key
@@ -247,7 +249,7 @@ func (s *Service) Context(ctx context.Context, messageID string) (Context, error
 	}
 
 	beforeRows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name,
+		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
 		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
 		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
 		       f.expires_at, f.expired_reason, f.thumbnail_key
@@ -267,7 +269,7 @@ func (s *Service) Context(ctx context.Context, messageID string) (Context, error
 	}
 
 	afterRows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name,
+		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
 		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
 		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
 		       f.expires_at, f.expired_reason, f.thumbnail_key
@@ -293,7 +295,7 @@ func (s *Service) Context(ctx context.Context, messageID string) (Context, error
 
 func (s *Service) messageByID(ctx context.Context, messageID string) (Message, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name,
+		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
 		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
 		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
 		       f.expires_at, f.expired_reason, f.thumbnail_key
@@ -324,7 +326,7 @@ func scanMessage(scan func(...any) error) (Message, error) {
 	var editedAt sql.NullString
 	if err := scan(
 		&message.ID, &message.Type, &batchID, &message.SourceDeviceID,
-		&message.SourceDeviceType, &message.SourceDeviceName, &textContent, &createdAtRaw, &metadataExpiresAt, &message.Revision, &editedAt,
+		&message.SourceDeviceType, &message.SourceDeviceName, &message.SourceAuthorizationMode, &textContent, &createdAtRaw, &metadataExpiresAt, &message.Revision, &editedAt,
 		&fileID, &filename, &mimeType, &fileSize, &fileStatus, &fileExpiresAt, &expiredReason, &thumbnailKey,
 	); err != nil {
 		return Message{}, err

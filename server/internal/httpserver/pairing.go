@@ -14,10 +14,11 @@ import (
 )
 
 type pairingActionRequest struct {
-	SessionID       string `json:"session_id"`
-	QRSecret        string `json:"qr_secret"`
-	PairingCode     string `json:"pairing_code"`
-	ReplaceExisting bool   `json:"replace_existing"`
+	SessionID         string          `json:"session_id"`
+	QRSecret          string          `json:"qr_secret"`
+	PairingCode       string          `json:"pairing_code"`
+	ReplaceExisting   bool            `json:"replace_existing"`
+	AuthorizationMode json.RawMessage `json:"authorization_mode,omitempty"`
 }
 
 type pairingCreateRequest struct {
@@ -56,9 +57,9 @@ func createPairingSessionWithInstance(service pairingService, limiter *attemptLi
 		switch {
 		case err == nil:
 			payload := map[string]any{
-				"v":          1,
-				"session_id": session.ID,
-				"qr_secret":  session.QRSecret,
+				"v":           1,
+				"session_id":  session.ID,
+				"qr_secret":   session.QRSecret,
 				"device_name": session.DeviceName,
 			}
 			if instances != nil {
@@ -115,10 +116,10 @@ func pairingStatus(service pairingService, logger *slog.Logger) http.HandlerFunc
 			return
 		}
 		if result.BrowserToken != "" {
-			setBrowserCookie(w, result.BrowserToken)
+			setBrowserCookie(w, result.BrowserToken, result.ExpiresAt)
 			clearPairingCookie(w)
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": result.Status})
+		writeJSON(w, http.StatusOK, result)
 	}
 }
 
@@ -142,7 +143,16 @@ func approvePairing(
 			writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Request body must be valid JSON.")
 			return
 		}
-		err := service.Approve(r.Context(), pairingCredential(request), master.ID, request.ReplaceExisting)
+		credential := pairingCredential(request)
+		// Only omission selects the legacy policy. Invalid explicit values must
+		// never grant a long-lived login.
+		if raw := request.AuthorizationMode; raw != nil {
+			if err := json.Unmarshal(raw, &credential.AuthorizationMode); err != nil || credential.AuthorizationMode == "" {
+				writePairingError(w, pairing.ErrInvalidMode, logger)
+				return
+			}
+		}
+		err := service.Approve(r.Context(), credential, master.ID, request.ReplaceExisting)
 		if err != nil {
 			writePairingError(w, err, logger)
 			return
@@ -188,6 +198,8 @@ func pairingCredential(request pairingActionRequest) pairing.Credential {
 
 func writePairingError(w http.ResponseWriter, err error, logger *slog.Logger) {
 	switch {
+	case errors.Is(err, pairing.ErrInvalidMode):
+		writeError(w, http.StatusBadRequest, "INVALID_AUTHORIZATION_MODE", "Invalid pairing authorization mode.")
 	case errors.Is(err, pairing.ErrPairingExpired):
 		writeError(w, http.StatusGone, "PAIRING_EXPIRED", "Pairing session has expired.")
 	case errors.Is(err, pairing.ErrInvalidPairing):

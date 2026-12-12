@@ -12,6 +12,8 @@ import (
 )
 
 const (
+	Trusted            = "trusted"
+	Temporary          = "temporary"
 	DefaultBrowserName = "浏览器设备"
 	MaximumNameRunes   = 64
 	timestampFormat    = "2006-01-02T15:04:05.000000000Z07:00"
@@ -23,10 +25,24 @@ var (
 )
 
 type BrowserDevice struct {
+	Authorization
 	ID          string     `json:"id"`
 	DisplayName string     `json:"display_name"`
 	CreatedAt   time.Time  `json:"created_at"`
 	LastSeenAt  *time.Time `json:"last_seen_at"`
+}
+
+type Authorization struct {
+	Mode      string     `json:"authorization_mode"`
+	ExpiresAt *time.Time `json:"authorization_expires_at"`
+}
+
+func ExpiryTime(milliseconds sql.NullInt64) *time.Time {
+	if !milliseconds.Valid {
+		return nil
+	}
+	expiry := time.UnixMilli(milliseconds.Int64).UTC()
+	return &expiry
 }
 
 type Service struct {
@@ -55,9 +71,9 @@ func NormalizeDisplayName(value string) (string, error) {
 
 func (s *Service) ListActiveBrowsers(ctx context.Context) ([]BrowserDevice, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, display_name, created_at, last_seen_at
-		FROM devices
-		WHERE device_type = 'windows_browser' AND revoked_at IS NULL
+		SELECT id, display_name, created_at, last_seen_at, authorization_mode, authorization_expires_at
+		FROM active_devices
+		WHERE device_type = 'windows_browser'
 		ORDER BY COALESCE(last_seen_at, created_at) DESC, created_at DESC, id DESC
 	`)
 	if err != nil {
@@ -81,8 +97,8 @@ func (s *Service) ListActiveBrowsers(ctx context.Context) ([]BrowserDevice, erro
 func (s *Service) CountActiveBrowsers(ctx context.Context) (int, error) {
 	var count int
 	if err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM devices
-		WHERE device_type = 'windows_browser' AND revoked_at IS NULL
+		SELECT COUNT(*) FROM active_devices
+		WHERE device_type = 'windows_browser'
 	`).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count active browser devices: %w", err)
 	}
@@ -104,7 +120,7 @@ func (s *Service) rename(ctx context.Context, deviceID, displayName string) (Bro
 	}
 	result, err := s.db.ExecContext(ctx, `
 		UPDATE devices SET display_name = ?
-		WHERE id = ? AND device_type = 'windows_browser' AND revoked_at IS NULL
+		WHERE id = ? AND device_type = 'windows_browser' AND id IN (SELECT id FROM active_devices)
 	`, normalized, strings.TrimSpace(deviceID))
 	if err != nil {
 		return BrowserDevice{}, fmt.Errorf("rename browser device: %w", err)
@@ -116,7 +132,7 @@ func (s *Service) rename(ctx context.Context, deviceID, displayName string) (Bro
 	if changed != 1 {
 		return BrowserDevice{}, ErrDeviceNotFound
 	}
-	device, err := s.browserByID(ctx, deviceID, false)
+	device, err := s.browserByID(ctx, deviceID)
 	if err != nil {
 		return BrowserDevice{}, err
 	}
@@ -160,11 +176,8 @@ func (s *Service) RevokeBrowser(ctx context.Context, deviceID string) error {
 	return nil
 }
 
-func (s *Service) browserByID(ctx context.Context, deviceID string, includeRevoked bool) (BrowserDevice, error) {
-	query := `SELECT id, display_name, created_at, last_seen_at FROM devices WHERE id = ? AND device_type = 'windows_browser'`
-	if !includeRevoked {
-		query += ` AND revoked_at IS NULL`
-	}
+func (s *Service) browserByID(ctx context.Context, deviceID string) (BrowserDevice, error) {
+	query := `SELECT id, display_name, created_at, last_seen_at, authorization_mode, authorization_expires_at FROM active_devices WHERE id = ? AND device_type = 'windows_browser'`
 	device, err := scanBrowser(s.db.QueryRowContext(ctx, query, strings.TrimSpace(deviceID)).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return BrowserDevice{}, ErrDeviceNotFound
@@ -179,9 +192,11 @@ func scanBrowser(scan func(...any) error) (BrowserDevice, error) {
 	var device BrowserDevice
 	var createdAtRaw string
 	var lastSeenRaw sql.NullString
-	if err := scan(&device.ID, &device.DisplayName, &createdAtRaw, &lastSeenRaw); err != nil {
+	var expiry sql.NullInt64
+	if err := scan(&device.ID, &device.DisplayName, &createdAtRaw, &lastSeenRaw, &device.Mode, &expiry); err != nil {
 		return BrowserDevice{}, err
 	}
+	device.ExpiresAt = ExpiryTime(expiry)
 	createdAt, err := time.Parse(time.RFC3339Nano, createdAtRaw)
 	if err != nil {
 		return BrowserDevice{}, fmt.Errorf("parse browser created_at: %w", err)

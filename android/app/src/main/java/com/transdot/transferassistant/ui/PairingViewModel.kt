@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.transdot.transferassistant.data.PairingCredential
+import com.transdot.transferassistant.data.PairingAuthorization
 import com.transdot.transferassistant.data.BootstrapPayload
 import com.transdot.transferassistant.data.BootstrapRepository
 import com.transdot.transferassistant.data.ClaimedSession
@@ -39,6 +40,7 @@ data class PairingUiState(
     val bootstrapPayload: BootstrapPayload? = null,
     val rebindPayload: RebindPayload? = null,
     val pairingDeviceName: String? = null,
+    val authorization: PairingAuthorization? = null,
 )
 
 class PairingViewModel(
@@ -84,6 +86,7 @@ class PairingViewModel(
                 replacementRequired = false,
                 errorMessage = null,
                 pairingDeviceName = null,
+                authorization = null,
             )
         }
     }
@@ -99,7 +102,7 @@ class PairingViewModel(
             mutableUiState.update { it.copy(errorMessage = "请输入电脑上显示的 6 位配对码。") }
             return
         }
-        submit(PairingCredential.Code(code), replaceExisting = false)
+        requestConfirmation(PairingCredential.Code(code), "配对码 $code")
     }
 
     fun onQRCodeScanned(rawValue: String) {
@@ -130,19 +133,47 @@ class PairingViewModel(
             }
             return
         }
+        requestConfirmation(credential, credential.deviceName)
+    }
+
+    private fun requestConfirmation(credential: PairingCredential, name: String) {
+        val session = storedSession ?: return
         pendingCredential = credential
-        mutableUiState.update { it.copy(pairingDeviceName = credential.deviceName, errorMessage = null) }
+        mutableUiState.update { it.copy(pairingDeviceName = name, authorization = null, errorMessage = null) }
+        viewModelScope.launch {
+            val result = runCatching { repository.supportsAuthorization(session) }
+            if (pendingCredential !== credential) return@launch
+            result.onSuccess { supported ->
+                val mode = if (supported) PairingAuthorization.Temporary else PairingAuthorization.Legacy
+                mutableUiState.update { it.copy(authorization = mode) }
+            }.onFailure {
+                mutableUiState.update { it.copy(errorMessage = "无法确认授权方式，请检查网络后重试。") }
+            }
+        }
+    }
+
+    fun selectAuthorization(mode: PairingAuthorization) {
+        val state = mutableUiState.value
+        if (state.pairingDeviceName == null || state.authorization == null || state.isSubmitting) return
+        if (state.authorization == PairingAuthorization.Legacy || mode == PairingAuthorization.Legacy) return
+        mutableUiState.update { it.copy(authorization = mode) }
     }
 
     fun confirmBrowserPairing() {
         val credential = pendingCredential ?: return
+        val state = mutableUiState.value
+        val name = state.pairingDeviceName ?: return
+        if (state.authorization == null) {
+            if (state.errorMessage != null) requestConfirmation(credential, name)
+            return
+        }
         mutableUiState.update { it.copy(pairingDeviceName = null) }
         submit(credential, replaceExisting = false)
     }
 
     fun cancelBrowserPairing() {
         pendingCredential = null
-        mutableUiState.update { it.copy(pairingDeviceName = null, errorMessage = null) }
+        mutableUiState.update { it.copy(pairingDeviceName = null, authorization = null, errorMessage = null) }
     }
 
     fun cancelBootstrap() { pendingBootstrapSession = null; mutableUiState.update { it.copy(bootstrapPayload = null) } }
@@ -214,12 +245,13 @@ class PairingViewModel(
         }
         if (mutableUiState.value.isSubmitting) return
 
+        val authorization = mutableUiState.value.authorization ?: return
         pendingCredential = credential
         mutableUiState.update {
             it.copy(isSubmitting = true, replacementRequired = false, errorMessage = null)
         }
         viewModelScope.launch {
-            runCatching { repository.approve(session, credential, replaceExisting) }
+            runCatching { repository.approve(session, credential, replaceExisting, authorization) }
                 .onSuccess {
                     if (credential is PairingCredential.QR && session.instanceId.isBlank() && credential.instanceId.isNotBlank()) {
                         session.profileId.takeIf(String::isNotBlank)?.let { sessionStore.updateInstance(it, credential.instanceId) }
