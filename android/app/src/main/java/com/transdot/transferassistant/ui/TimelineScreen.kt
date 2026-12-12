@@ -87,6 +87,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -143,11 +145,11 @@ import java.util.TimeZone
 import kotlin.math.roundToInt
 
 internal data class ViewerState(val images: List<TimelineMessage>, val initialIndex: Int)
-private data class MessageGroup(val key: String, val messages: List<TimelineMessage>)
+internal data class MessageGroup(val key: String, val messages: List<TimelineMessage>)
 private const val ACTION_NOTICE_TOTAL_DURATION_MS = 1_500L
 private const val ACTION_NOTICE_EXIT_DURATION_MS = AppMotion.fastMillis
 
-private data class ActionNotice(val id: Int, val message: String, val visible: Boolean = true)
+internal data class ActionNotice(val id: Int, val message: String, val visible: Boolean = true)
 
 @Composable
 private fun ActionNoticeOverlay(notice: ActionNotice?, modifier: Modifier = Modifier) {
@@ -320,12 +322,13 @@ fun TimelineScreen(
         if (actionNotice?.id == currentNotice.id) actionNotice = null
     }
 
-    LaunchedEffect(incomingShare?.id) {
+    LaunchedEffect(incomingShare?.id, state.editing?.id, state.isSending) {
+        if (state.editing != null || state.isSending) return@LaunchedEffect
         val shared = incomingShare ?: return@LaunchedEffect
         if (shared.files.isEmpty() && !shared.text.isNullOrBlank()) {
-            onDraftChange(shared.text)
+            onDraftChange(appendSharedText(state.draft, shared.text))
             onShareConsumed()
-            showActionNotice("分享文字已放入输入框")
+            showActionNotice(if (state.draft.isEmpty()) "分享文字已放入输入框" else "分享文字已追加到草稿")
         }
     }
 
@@ -369,15 +372,7 @@ fun TimelineScreen(
         }
     }
 
-    state.deleteTargets.takeIf { it.isNotEmpty() }?.let { targets ->
-        AlertDialog(
-            onDismissRequest = onCancelDelete,
-            title = { Text(if (targets.size > 1) "删除所选 ${targets.size} 条消息？" else "删除这条消息？") },
-            text = { Text(if (targets.all { it.type == "text" }) "删除会同步到其他设备，并从全文搜索中移除。" else "包含 ${targets.count { it.type != "text" }} 条附件消息；原文件与缩略图会一起删除，无法撤销。") },
-            confirmButton = { TextButton(onClick = onConfirmDelete, enabled = !state.isDeleting) { Text(if (state.isDeleting) "删除中" else "删除") } },
-            dismissButton = { TextButton(onClick = onCancelDelete, enabled = !state.isDeleting) { Text("取消") } },
-        )
-    }
+    TimelineDeleteDialog(state, onCancelDelete, onConfirmDelete)
     if (state.credentialInvalid) {
         AlertDialog(
             onDismissRequest = onClearError,
@@ -478,7 +473,7 @@ fun TimelineScreen(
             dismissButton = {},
         )
     }
-    incomingShare?.takeIf { it.files.isNotEmpty() }?.let { shared ->
+    incomingShare?.takeIf { it.files.isNotEmpty() && state.editing == null && !state.isSending }?.let { shared ->
         val tooMany = shared.files.size > 20
         AlertDialog(
             onDismissRequest = onShareConsumed,
@@ -498,7 +493,7 @@ fun TimelineScreen(
                 TextButton(
                     onClick = {
                         onUpload(shared.files.map { it.uri })
-                        shared.text?.takeIf(String::isNotBlank)?.let(onDraftChange)
+                        shared.text?.takeIf(String::isNotBlank)?.let { onDraftChange(appendSharedText(state.draft, it)) }
                         onShareConsumed()
                         showActionNotice("已加入上传队列")
                     },
@@ -511,7 +506,36 @@ fun TimelineScreen(
 }
 
 @Composable
-private fun TimelineHome(
+internal fun TimelineDeleteDialog(state: TimelineUiState, onCancel: () -> Unit, onConfirm: () -> Unit) {
+    val targets = state.deleteTargets
+    if (targets.isEmpty()) return
+    AlertDialog(
+        onDismissRequest = { if (!state.isDeleting) onCancel() },
+        title = { Text(deleteTitle(targets)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.small)) {
+                Text(deleteExplanation(targets))
+                state.errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = !state.isDeleting) {
+                Text(
+                    when {
+                        state.isDeleting -> "删除中…"
+                        state.errorMessage != null -> "重试删除"
+                        else -> "确认删除"
+                    },
+                    color = if (state.isDeleting) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                )
+            }
+        },
+        dismissButton = { TextButton(onClick = onCancel, enabled = !state.isDeleting) { Text("取消") } },
+    )
+}
+
+@Composable
+internal fun TimelineHome(
     state: TimelineUiState,
     ownDeviceId: String,
     activeServerName: String,
@@ -544,31 +568,55 @@ private fun TimelineHome(
     var unreadCount by remember { mutableIntStateOf(0) }
     var initialPositioned by remember { mutableStateOf(false) }
     var previousNewestMessageId by remember { mutableStateOf<String?>(null) }
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var selecting by remember { mutableStateOf(false) }
-    var actionTargets by remember { mutableStateOf<List<TimelineMessage>>(emptyList()) }
-    BackHandler(enabled = selecting || state.editing != null) { if (selecting) { selecting = false; selectedIds = emptySet() } else onCancelEdit() }
-    LaunchedEffect(state.messages) { selectedIds = selectedIds.intersect(state.messages.map { it.id }.toSet()) }
-    if (actionTargets.isNotEmpty()) {
-        AlertDialog(onDismissRequest = { actionTargets = emptyList() }, title = { Text("消息操作") }, text = {
-            Column {
-                if (actionTargets.size == 1 && actionTargets.first().type == "text") TextButton(onClick = { onBeginEdit(actionTargets.first()); actionTargets = emptyList() }) { Text("编辑文本") }
-                TextButton(onClick = { selecting = true; selectedIds = actionTargets.map { it.id }.toSet(); actionTargets = emptyList() }) { Text("多选消息") }
-                TextButton(onClick = { onRequestDelete(actionTargets); actionTargets = emptyList() }) { Text("删除") }
+    val focus = LocalFocusManager.current
+    val order = remember(state.messages) { state.messages.map { it.id } }
+    var selection by rememberSaveable(ownDeviceId, stateSaver = MessageSelectionSaver) {
+        mutableStateOf(MessageSelection())
+    }
+    val selected = remember(selection, state.messages) { selection.ordered(state.messages) }
+    val selecting = selected.isNotEmpty()
+    var rangeHintShown by rememberSaveable { mutableStateOf(false) }
+    fun clearSelection() { selection = MessageSelection() }
+    fun selectThrough(id: String) {
+        if (state.isDeleting || state.deleteTargets.isNotEmpty()) return
+        if (state.editing != null || state.isSending) {
+            onShowActionNotice(if (state.editing != null) "请先保存或取消编辑" else "正在发送，请稍候")
+            return
+        }
+        if (!selecting) {
+            focus.clearFocus()
+            if (!rangeHintShown && order.size > 1) {
+                onShowActionNotice("再长按一条，可选中整段")
+                rangeHintShown = true
             }
-        }, confirmButton = { TextButton(onClick = { actionTargets = emptyList() }) { Text("关闭") } })
+        }
+        selection = selection.through(id, order)
+    }
+    BackHandler(enabled = selecting || state.editing != null) {
+        if (selecting) clearSelection() else onCancelEdit()
+    }
+    LaunchedEffect(order, state.isInitialLoading) {
+        if (!state.isInitialLoading) selection = selection.retain(order)
     }
     var knownMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var wasUploading by remember { mutableStateOf(false) }
     var wasDeleting by remember { mutableStateOf(false) }
 
     fun copyMessages(messages: List<TimelineMessage>) {
-        val value = messages.joinToString("\n") { message ->
-            if (message.type == "text") message.textContent.orEmpty() else message.file?.originalFilename.orEmpty()
-        }.trim()
+        val value = clipboardText(messages)
         if (value.isEmpty()) return
-        clipboardManager.setText(AnnotatedString(value))
-        onShowActionNotice(if (messages.size > 1) "已复制 ${messages.size} 个文件名" else "已复制")
+        runCatching { clipboardManager.setText(AnnotatedString(value)) }
+            .onSuccess {
+                val notice = when {
+                    messages.all { it.type != "text" } -> if (messages.size == 1) "已复制文件名" else "已复制 ${messages.size} 个文件名"
+                    messages.size == 1 -> "已复制"
+                    messages.any { it.type != "text" } -> "已复制文字和文件名"
+                    else -> "已复制 ${messages.size} 条消息"
+                }
+                onShowActionNotice(notice)
+                if (selecting) clearSelection()
+            }
+            .onFailure { onShowActionNotice("复制失败，请减少选择数量后重试") }
     }
 
     LaunchedEffect(state.isUploading, state.errorMessage) {
@@ -578,8 +626,7 @@ private fun TimelineHome(
     LaunchedEffect(state.isDeleting, state.errorMessage) {
         if (wasDeleting && !state.isDeleting && state.deleteTargets.isEmpty() && state.errorMessage == null) {
             onShowActionNotice("消息已删除")
-            selecting = false
-            selectedIds = emptySet()
+            clearSelection()
         }
         wasDeleting = state.isDeleting
     }
@@ -640,7 +687,9 @@ private fun TimelineHome(
         if (newTail.isEmpty()) return@LaunchedEffect
 
         val hasOwnMessage = newTail.any { it.sourceDeviceId == ownDeviceId }
-        if (hasOwnMessage || isFollowingLatest) {
+        if (selecting || state.editing != null) {
+            if (!isFollowingLatest) unreadCount += newTail.count { it.sourceDeviceId != ownDeviceId }
+        } else if (hasOwnMessage || isFollowingLatest) {
             scrollToBottom(animated = true)
         } else {
             unreadCount += newTail.count { it.sourceDeviceId != ownDeviceId }
@@ -655,23 +704,39 @@ private fun TimelineHome(
     }
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = { Column {
-            TimelineTopBar(activeServerName, state.connectionState, onPairWindows, onOpenLanTransfer, onOpenSearch, onOpenSettings)
-            PendingHistoryNotice()
-            if (selecting) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("已选 "+selectedIds.size, Modifier.weight(1f))
-                TextButton(onClick = { selectedIds = if (selectedIds.size == state.messages.size) emptySet() else state.messages.map { it.id }.toSet() }) { Text("全选已加载") }
-                TextButton(onClick = { onRequestDelete(state.messages.filter { it.id in selectedIds }) }, enabled = selectedIds.isNotEmpty() && !state.isDeleting) { Text("删除") }
-                TextButton(onClick = { selecting = false; selectedIds = emptySet() }) { Text("退出") }
+        topBar = {
+            if (selecting) {
+                SelectionTopBar(
+                    count = selected.size,
+                    allSelected = selected.size == order.size,
+                    moreAvailable = state.nextBefore != null,
+                    onBack = ::clearSelection,
+                    onSelectAll = { selection = selection.all(order) },
+                    onEdit = selection.editable(state.messages)?.let { message ->
+                        { clearSelection(); onBeginEdit(message) }
+                    },
+                )
+            } else {
+                Column {
+                    TimelineTopBar(activeServerName, state.connectionState, onPairWindows, onOpenLanTransfer, onOpenSearch, onOpenSettings)
+                    PendingHistoryNotice()
+                }
             }
-        } },
-        bottomBar = { Column {
-            state.editing?.let { editing -> Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("正在编辑："+editing.textContent.orEmpty().take(32), Modifier.weight(1f), maxLines = 1)
-                TextButton(onClick = onCancelEdit, enabled = !state.isSending) { Text("取消编辑") }
-            } }
-            MessageComposer(state.draft, state.isSending, state.errorMessage, onDraftChange, onSend, onOpenPhoto, onOpenFile, state.editing != null)
-        } },
+        },
+        bottomBar = {
+            if (selecting) {
+                SelectionActions(
+                    onCopy = { copyMessages(selected) },
+                    onDelete = { onRequestDelete(selected) },
+                    enabled = !state.isDeleting,
+                )
+            } else {
+                MessageComposer(
+                    state.draft, state.isSending, state.errorMessage, onDraftChange, onSend, onOpenPhoto, onOpenFile,
+                    editing = state.editing, onCancelEdit = onCancelEdit,
+                )
+            }
+        },
     ) { innerPadding ->
         Box(Modifier.fillMaxSize().padding(innerPadding)) {
             when {
@@ -692,14 +757,7 @@ private fun TimelineHome(
                             }
                         }
                     }
-                    items(groups, key = MessageGroup::key) { group ->
-                      Column {
-                        if (selecting) group.messages.forEach { item ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                androidx.compose.material3.Checkbox(checked = item.id in selectedIds, onCheckedChange = { selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id })
-                                Text(item.textContent?.take(36) ?: item.file?.originalFilename ?: "消息", maxLines = 1)
-                            }
-                        }
+                    items(groups, key = MessageGroup::key, contentType = { it.messages.first().type }) { group ->
                         if (group.messages.first().type == "image") {
                             ImageGroup(
                                 messages = group.messages,
@@ -708,7 +766,11 @@ private fun TimelineHome(
                                 loadImage = loadImage,
                                 onOpen = { onOpenImages(group.messages, it) },
                                 onCopy = { copyMessages(group.messages) },
-                                onDelete = { actionTargets = group.messages },
+                                selectedIds = selection.ids,
+                                selecting = selecting,
+                                onToggle = { selection = selection.toggle(it) },
+                                onToggleAlbum = { selection = selection.toggleAlbum(group.messages) },
+                                onLongPress = ::selectThrough,
                             )
                         } else {
                             MessageBubble(
@@ -716,11 +778,13 @@ private fun TimelineHome(
                                 own = group.messages.first().sourceDeviceId == ownDeviceId,
                                 highlighted = group.messages.first().id == state.highlightedMessageId,
                                 onCopy = { copyMessages(group.messages) },
-                                onDelete = { actionTargets = group.messages },
+                                selecting = selecting,
+                                selected = group.key in selection.ids,
+                                onToggle = { selection = selection.toggle(group.key) },
+                                onLongPress = { selectThrough(group.key) },
                                 onDownload = { onDownload(group.messages.first()) },
                             )
                         }
-                      }
                     }
                     if (state.uploads.isNotEmpty()) {
                         items(state.uploads, key = UploadProgress::uploadId) { upload -> UploadCard(upload, onRetryUpload) }
@@ -741,7 +805,7 @@ private fun TimelineHome(
                 }
             }
             AnimatedVisibility(
-                visible = !isFollowingLatest,
+                visible = !isFollowingLatest && !selecting && state.editing == null,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = if (state.downloadMessageId == null) AppSpacing.medium else 76.dp),
@@ -790,6 +854,11 @@ private fun TimelineHome(
     }
 }
 
+private val MessageSelectionSaver = listSaver<MessageSelection, String>(
+    save = { listOf(it.anchor.orEmpty()) + it.ids },
+    restore = { MessageSelection(it.drop(1).toSet(), it.firstOrNull()?.ifEmpty { null }) },
+)
+
 @Composable
 internal fun TimelineTopBar(
     activeServerName: String,
@@ -835,13 +904,16 @@ internal fun TimelineTopBar(
     }
 }
 
-private fun groupMessages(messages: List<TimelineMessage>): List<MessageGroup> {
+internal fun groupMessages(messages: List<TimelineMessage>): List<MessageGroup> {
     val result = mutableListOf<MessageGroup>()
     messages.forEach { message ->
         val last = result.lastOrNull()
-        if (message.type == "image" && message.batchId != null && last?.messages?.firstOrNull()?.batchId == message.batchId && last.messages.first().sourceDeviceId == message.sourceDeviceId) {
+        val first = last?.messages?.firstOrNull()
+        if (message.type == "image" && message.batchId != null && first?.type == "image" &&
+            first.batchId == message.batchId && first.sourceDeviceId == message.sourceDeviceId
+        ) {
             result[result.lastIndex] = last.copy(messages = last.messages + message)
-        } else result += MessageGroup(if (message.type == "image" && message.batchId != null) "batch-${message.batchId}" else message.id, listOf(message))
+        } else result += MessageGroup(message.id, listOf(message))
     }
     return result
 }

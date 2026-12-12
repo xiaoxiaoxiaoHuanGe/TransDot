@@ -8,6 +8,7 @@ import com.transdot.transferassistant.data.RealtimeConnection
 import com.transdot.transferassistant.data.SessionStore
 import com.transdot.transferassistant.data.StoredSession
 import com.transdot.transferassistant.data.TimelineEvent
+import com.transdot.transferassistant.data.TimelineFailure
 import com.transdot.transferassistant.data.TimelineMessage
 import com.transdot.transferassistant.data.TimelineRealtimeListener
 import com.transdot.transferassistant.data.TimelineRepository
@@ -28,6 +29,85 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TimelineViewModelTest {
+    @Test
+    fun deferredSharePreservesTheDraftRestoredAfterEditing() {
+        assertEquals("分享文字", appendSharedText("", "分享文字"))
+        assertEquals("原草稿\n分享文字", appendSharedText("原草稿", "分享文字"))
+        assertEquals("原草稿\n  新内容", appendSharedText("原草稿\n", "  新内容"))
+    }
+
+    @Test
+    fun editCannotReplaceAnUnfinishedEditAndSavingRestoresTheOriginalDraft() = runTest(dispatcher.scheduler) {
+        val first = message("msg-1", "第一条", "windows_browser")
+        val second = message("msg-2", "第二条", "android_master")
+        val repo = FakeTimelineRepository(first).apply { current = listOf(first, second) }
+        val vm = TimelineViewModel(repo, FakeSessionStore())
+        vm.start()
+        dispatcher.scheduler.advanceUntilIdle()
+        vm.updateDraft("还没发送")
+        vm.beginEdit(first)
+        vm.updateDraft("改过的第一条")
+        vm.beginEdit(second)
+        assertEquals(first.id, vm.uiState.value.editing?.id)
+        assertEquals("改过的第一条", vm.uiState.value.draft)
+        vm.sendText()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals("还没发送", vm.uiState.value.draft)
+        assertEquals("改过的第一条", vm.uiState.value.messages.first().textContent)
+        assertEquals(null, vm.uiState.value.editing)
+        vm.stop()
+    }
+
+    @Test
+    fun remoteRemovalDuringEditingKeepsOriginalDraftAndUnsavedChanges() = runTest(dispatcher.scheduler) {
+        val first = message("msg-1", "原文", "windows_browser")
+        val repo = FakeTimelineRepository(first)
+        val vm = TimelineViewModel(repo, FakeSessionStore())
+        vm.start()
+        dispatcher.scheduler.advanceUntilIdle()
+        vm.updateDraft("之前的草稿")
+        vm.beginEdit(first)
+        vm.updateDraft("编辑未保存")
+        repo.emit(TimelineEvent.Deleted(first.id))
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(null, vm.uiState.value.editing)
+        assertEquals("之前的草稿\n编辑未保存", vm.uiState.value.draft)
+        vm.stop()
+    }
+
+    @Test
+    fun deletingDeduplicatesAndRequiresConfirmationAndCanRetryAfterPartialSuccess() = runTest(dispatcher.scheduler) {
+        val first = message("msg-1", "第一条", "windows_browser")
+        val second = message("msg-2", "第二条", "android_master")
+        val repo = FakeTimelineRepository(first).apply {
+            current = listOf(first, second)
+            failOnce = second.id
+        }
+        val vm = TimelineViewModel(repo, FakeSessionStore())
+        vm.start()
+        dispatcher.scheduler.advanceUntilIdle()
+        vm.requestDelete(listOf(first))
+        vm.cancelDelete()
+        vm.confirmDelete()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertTrue(repo.deletedIDs.isEmpty())
+        vm.requestDelete(listOf(first, first, second))
+        assertEquals(listOf(first, second), vm.uiState.value.deleteTargets)
+        assertTrue(repo.deletedIDs.isEmpty())
+        vm.confirmDelete()
+        vm.confirmDelete()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf(second), vm.uiState.value.messages)
+        assertEquals(listOf(second), vm.uiState.value.deleteTargets)
+        assertTrue(vm.uiState.value.errorMessage != null)
+        vm.confirmDelete()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf(first.id, second.id, second.id), repo.deletedIDs)
+        assertTrue(vm.uiState.value.deleteTargets.isEmpty())
+        assertEquals(null, vm.uiState.value.errorMessage)
+        vm.stop()
+    }
+
     @Test
     fun cancellingEditRestoresDraftAndRealtimeUpdatesText() = runTest(dispatcher.scheduler) {
         val original = message("message-1", "original", "android_master")
@@ -180,6 +260,7 @@ class TimelineViewModelTest {
         private var listener: TimelineRealtimeListener? = null
         var sentText: String? = null
         val deletedIDs = mutableListOf<String>()
+        var failOnce: String? = null
         var connectionClosed = false
 
         override suspend fun list(session: StoredSession, before: String?): MessagePage {
@@ -193,8 +274,18 @@ class TimelineViewModelTest {
             return message("message-sent", text, "android_master").also { current = current + it }
         }
 
+        override suspend fun edit(session: StoredSession, message: TimelineMessage, text: String): TimelineMessage {
+            val updated = message.copy(textContent = text, revision = message.revision + 1)
+            current = current.map { if (it.id == message.id) updated else it }
+            return updated
+        }
+
         override suspend fun delete(session: StoredSession, messageId: String) {
             deletedIDs += messageId
+            if (failOnce == messageId) {
+                failOnce = null
+                throw TimelineFailure.Server("暂时无法删除")
+            }
             current = current.filterNot { it.id == messageId }
         }
 

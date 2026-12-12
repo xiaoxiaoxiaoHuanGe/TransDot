@@ -7,7 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,18 +44,33 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,98 +85,126 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MessageBubble(
     message: TimelineMessage,
     own: Boolean,
     highlighted: Boolean,
     onCopy: () -> Unit,
-    onDelete: () -> Unit,
+    onLongPress: () -> Unit,
     onDownload: () -> Unit,
+    selecting: Boolean = false,
+    selected: Boolean = false,
+    onToggle: () -> Unit = {},
 ) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (own) Arrangement.End else Arrangement.Start) {
-        Column(Modifier.widthIn(max = 340.dp), horizontalAlignment = if (own) Alignment.End else Alignment.Start) {
+    val alignment = if (own) Alignment.End else Alignment.Start
+    val colors = MaterialTheme.colorScheme
+    val textMessage = message.type == "text"
+    val normalAction = if (selecting) Modifier else Modifier
+        .clip(messageShape(own))
+        .combinedClickable(
+            onClickLabel = if (textMessage) "复制文字" else "复制文件名",
+            onClick = onCopy,
+            onLongClickLabel = "选择消息",
+            onLongClick = onLongPress,
+        )
+    val rowAction = if (selecting) Modifier
+        .clip(MaterialTheme.shapes.medium)
+        .background(if (selected) colors.primaryContainer.copy(alpha = .55f) else Color.Transparent)
+        .selectionGestures(selected, onToggle, onLongPress)
+        .padding(horizontal = AppSpacing.tiny) else Modifier
+
+    Row(Modifier.fillMaxWidth().then(rowAction), verticalAlignment = Alignment.CenterVertically) {
+        if (selecting) {
+            SelectionMark(selected)
+            Spacer(Modifier.width(AppSpacing.small))
+        }
+        Column(Modifier.weight(1f), horizontalAlignment = alignment) {
             MessageMeta(message)
-            if (message.type == "text") {
+            if (textMessage) {
                 Surface(
-                    modifier = Modifier.clip(messageShape(own)).combinedClickable(onClick = {}, onLongClick = onDelete),
+                    modifier = Modifier.widthIn(max = 340.dp).then(normalAction),
+                    shape = messageShape(own),
                     color = when {
-                        highlighted -> MaterialTheme.colorScheme.tertiaryContainer
-                        own -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                        highlighted -> colors.tertiaryContainer
+                        own -> colors.primary
+                        else -> colors.surfaceContainerHigh
                     },
                     contentColor = when {
-                        highlighted -> MaterialTheme.colorScheme.onTertiaryContainer
-                        own -> MaterialTheme.colorScheme.onPrimary
-                        else -> MaterialTheme.colorScheme.onSurface
+                        highlighted -> colors.onTertiaryContainer
+                        own -> colors.onPrimary
+                        else -> colors.onSurface
                     },
                     shadowElevation = if (highlighted) 3.dp else 0.dp,
                 ) {
-                    Column(Modifier.padding(horizontal = AppSpacing.medium, vertical = AppSpacing.small)) {
-                        Text(message.textContent.orEmpty(), style = MaterialTheme.typography.bodyLarge)
-                        if (message.editedAt != null) Text("已编辑", style = MaterialTheme.typography.labelSmall)
-                        MessageActionButtons(
-                            onCopy = onCopy,
-                            onDelete = onDelete,
-                            tint = if (own) MaterialTheme.colorScheme.onPrimary.copy(alpha = .78f) else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.align(Alignment.End),
-                        )
+                    Row(
+                        Modifier.heightIn(min = 48.dp)
+                            .padding(horizontal = AppSpacing.medium, vertical = AppSpacing.small),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.medium),
+                    ) {
+                        Column(Modifier.weight(1f, fill = false)) {
+                            Text(message.textContent.orEmpty(), style = MaterialTheme.typography.bodyLarge)
+                            if (message.editedAt != null) Text("已编辑", style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (!selecting) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_copy),
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp),
+                                tint = LocalContentColor.current.copy(alpha = .8f),
+                            )
+                        }
                     }
                 }
             } else {
-                FileCard(requireNotNull(message.file), own, onDownload, onCopy, onDelete)
+                FileCard(requireNotNull(message.file), own, onDownload, selecting, normalAction)
             }
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileCard(
     file: FileAttachment,
     own: Boolean,
     onDownload: () -> Unit,
-    onCopy: () -> Unit,
-    onDelete: () -> Unit,
+    selecting: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = Modifier.widthIn(min = 280.dp, max = 340.dp).clip(messageShape(own)).combinedClickable(onClick = {}, onLongClick = onDelete),
+        modifier = Modifier.widthIn(min = 280.dp, max = 340.dp).then(modifier),
+        shape = messageShape(own),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(Modifier.padding(AppSpacing.medium)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(48.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        fileExtension(file.originalFilename),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-                Column(Modifier.weight(1f).padding(horizontal = AppSpacing.medium)) {
-                    Text(file.originalFilename, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "${formatBytes(file.sizeBytes)} · ${fileStatus(file)}",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-                if (file.status == "available") {
-                    AppIconButton(
-                        iconRes = R.drawable.ic_download,
-                        contentDescription = "下载 ${file.originalFilename}",
-                        onClick = onDownload,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                } else {
-                    Text("已过期", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+        Row(Modifier.padding(AppSpacing.medium), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(48.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    fileExtension(file.originalFilename),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    style = MaterialTheme.typography.labelSmall,
+                )
             }
-            MessageActionButtons(onCopy, onDelete, MaterialTheme.colorScheme.primary, Modifier.align(Alignment.End))
+            Column(Modifier.weight(1f).padding(horizontal = AppSpacing.medium)) {
+                Text(file.originalFilename, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "${formatBytes(file.sizeBytes)} · ${fileStatus(file)}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            if (!selecting && file.status == "available") {
+                AppIconButton(
+                    iconRes = R.drawable.ic_download,
+                    contentDescription = "下载 ${file.originalFilename}",
+                    onClick = onDownload,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
     }
 }
@@ -172,34 +217,47 @@ internal fun ImageGroup(
     loadImage: suspend (TimelineMessage, Boolean) -> Bitmap?,
     onOpen: (Int) -> Unit,
     onCopy: () -> Unit,
-    onDelete: () -> Unit,
+    selectedIds: Set<String>,
+    selecting: Boolean,
+    onToggle: (String) -> Unit,
+    onToggleAlbum: () -> Unit,
+    onLongPress: (String) -> Unit,
 ) {
+    val visible = if (selecting) messages else messages.take(6)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (own) Arrangement.End else Arrangement.Start) {
         Column(Modifier.widthIn(max = 350.dp), horizontalAlignment = if (own) Alignment.End else Alignment.Start) {
-            MessageMeta(messages.first())
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MessageMeta(messages.first(), Modifier.weight(1f, fill = false))
+                if (!selecting) {
+                    AppIconButton(R.drawable.ic_copy, "复制图片文件名", onCopy)
+                } else if (messages.size > 1) {
+                    val groupSelected = messages.all { it.id in selectedIds }
+                    TextButton(onClick = onToggleAlbum) { Text(if (groupSelected) "取消整组" else "选择整组") }
+                }
+            }
             Surface(shape = messageShape(own), shadowElevation = if (highlighted) 6.dp else 1.dp) {
                 Column(Modifier.padding(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    messages.take(6).chunked(2).forEachIndexed { rowIndex, row ->
+                    visible.chunked(2).forEachIndexed { rowIndex, row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             row.forEachIndexed { columnIndex, message ->
                                 val index = rowIndex * 2 + columnIndex
-                                ImageTile(
-                                    message = message,
-                                    modifier = Modifier.weight(1f),
-                                    loadImage = loadImage,
-                                    onOpen = { onOpen(index) },
-                                    more = if (index == 5) messages.size - 6 else 0,
-                                )
+                                key(message.id) {
+                                    ImageTile(
+                                        message = message,
+                                        modifier = Modifier.weight(1f),
+                                        loadImage = loadImage,
+                                        onOpen = { onOpen(index) },
+                                        more = if (!selecting && index == 5) messages.size - 6 else 0,
+                                        selecting = selecting,
+                                        selected = message.id in selectedIds,
+                                        onToggle = { onToggle(message.id) },
+                                        onLongPress = { onLongPress(message.id) },
+                                    )
+                                }
                             }
                             if (row.size == 1 && messages.size > 1) Spacer(Modifier.weight(1f))
                         }
                     }
-                    MessageActionButtons(
-                        onCopy,
-                        onDelete,
-                        MaterialTheme.colorScheme.primary,
-                        Modifier.align(Alignment.End).padding(end = 4.dp),
-                    )
                 }
             }
         }
@@ -213,14 +271,30 @@ private fun ImageTile(
     loadImage: suspend (TimelineMessage, Boolean) -> Bitmap?,
     onOpen: () -> Unit,
     more: Int,
+    selecting: Boolean,
+    selected: Boolean,
+    onToggle: () -> Unit,
+    onLongPress: () -> Unit,
 ) {
     val bitmap by produceState<Bitmap?>(null, message.id, message.file?.thumbnailUrl) { value = loadImage(message, false) }
-    Box(modifier.aspectRatio(if (message.batchId == null) 1.3f else 1f).clip(RoundedCornerShape(12.dp)).clickable(onClick = onOpen)) {
+    val gesture = if (selecting) Modifier.selectionGestures(selected, onToggle, onLongPress)
+        else Modifier.combinedClickable(
+            onClick = onOpen,
+            onClickLabel = "预览图片",
+            onLongClick = onLongPress,
+            onLongClickLabel = "选择图片",
+        )
+    Box(
+        modifier.aspectRatio(if (message.batchId == null) 1.3f else 1f)
+            .clip(RoundedCornerShape(12.dp))
+            .then(gesture)
+            .semantics { contentDescription = message.file?.originalFilename ?: "图片" },
+    ) {
         if (bitmap != null) {
             Image(
                 requireNotNull(bitmap).asImageBitmap(),
-                message.file?.originalFilename,
-                Modifier.fillMaxSize(),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
         } else {
@@ -248,27 +322,47 @@ private fun ImageTile(
                 Text("+${more + 1}", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
             }
         }
+        if (selecting) {
+            if (selected) Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = .28f)))
+            SelectionMark(selected, Modifier.align(Alignment.TopStart).padding(AppSpacing.small))
+        }
+    }
+}
+
+private fun Modifier.selectionGestures(
+    selected: Boolean,
+    onToggle: () -> Unit,
+    onRange: () -> Unit,
+) = this
+    .semantics { toggleableState = ToggleableState(selected) }
+    .combinedClickable(
+        role = Role.Checkbox,
+        onClickLabel = if (selected) "取消选择" else "选中",
+        onClick = onToggle,
+        onLongClickLabel = "选中到这里的所有消息",
+        onLongClick = onRange,
+    )
+
+@Composable
+private fun SelectionMark(selected: Boolean, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier.size(24.dp)
+            .background(if (selected) colors.primary else colors.surface, CircleShape)
+            .border(1.5.dp, if (selected) colors.primary else colors.outline, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) Icon(painterResource(R.drawable.ic_check), null, Modifier.size(18.dp), tint = colors.onPrimary)
     }
 }
 
 @Composable
-private fun MessageActionButtons(
-    onCopy: () -> Unit,
-    onDelete: () -> Unit,
-    tint: Color,
-    modifier: Modifier = Modifier,
-) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-        AppIconButton(R.drawable.ic_copy, "复制", onCopy, tint = tint)
-        AppIconButton(R.drawable.ic_more, "更多操作", onDelete, tint = tint)
-    }
-}
-
-@Composable
-private fun MessageMeta(message: TimelineMessage) {
+private fun MessageMeta(message: TimelineMessage, modifier: Modifier = Modifier) {
     Text(
         "${timelineSourceLabel(message.sourceDeviceType, message.sourceDeviceName)} · ${formatMessageTime(message.createdAt)}",
-        Modifier.padding(horizontal = AppSpacing.small, vertical = 3.dp),
+        modifier.padding(horizontal = AppSpacing.small, vertical = 3.dp),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -315,12 +409,55 @@ internal fun MessageComposer(
     onSend: () -> Unit,
     onPhoto: () -> Unit,
     onFile: () -> Unit = {},
-    editing: Boolean = false,
+    editing: TimelineMessage? = null,
+    onCancelEdit: () -> Unit = {},
 ) {
     val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
+    var field by remember(editing?.id) {
+        mutableStateOf(TextFieldValue(draft, selection = TextRange(draft.length)))
+    }
+    val value = if (field.text == draft) field else TextFieldValue(draft, selection = TextRange(draft.length))
     val byteCount = draft.toByteArray().size
+    val canSend = !sending && draft.isNotBlank() && byteCount <= MAX_TEXT_BYTES
+
+    LaunchedEffect(editing?.id) {
+        if (editing != null) {
+            focusRequester.requestFocus()
+            keyboard?.show()
+        }
+    }
+    fun submit() {
+        if (!canSend) return
+        onSend()
+        focusManager.clearFocus()
+    }
     Surface(tonalElevation = 3.dp) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = AppSpacing.medium, vertical = 9.dp)) {
+            if (editing != null) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.small),
+                ) {
+                    Icon(painterResource(R.drawable.ic_edit), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                    Column(Modifier.weight(1f)) {
+                        Text("正在编辑", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            editing.textContent.orEmpty().take(100),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    TextButton(
+                        onClick = { focusManager.clearFocus(); onCancelEdit() },
+                        enabled = !sending,
+                    ) { Text("取消") }
+                }
+            }
             AnimatedVisibility(errorMessage != null) {
                 Text(
                     errorMessage.orEmpty(),
@@ -335,19 +472,18 @@ internal fun MessageComposer(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 TextField(
-                    value = draft,
-                    onValueChange = onDraftChange,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp, max = 132.dp),
+                    value = value,
+                    onValueChange = { next ->
+                        field = next
+                        if (next.text != draft) onDraftChange(next.text)
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp, max = 132.dp).focusRequester(focusRequester),
+                    readOnly = sending && editing != null,
                     minLines = 1,
                     maxLines = 5,
                     placeholder = { Text("输入内容……") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = {
-                        if (draft.isNotBlank() && byteCount <= MAX_TEXT_BYTES) {
-                            onSend()
-                            focusManager.clearFocus()
-                        }
-                    }),
+                    keyboardOptions = KeyboardOptions(imeAction = if (editing != null) ImeAction.Done else ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submit() }, onDone = { submit() }),
                     isError = byteCount > MAX_TEXT_BYTES,
                     shape = RoundedCornerShape(13.dp),
                     colors = TextFieldDefaults.colors(
@@ -359,10 +495,20 @@ internal fun MessageComposer(
                         errorIndicatorColor = Color.Transparent,
                     ),
                 )
-                AppIconButton(iconRes = R.drawable.ic_photo, contentDescription = "选择图片", onClick = onPhoto)
-                AppIconButton(iconRes = R.drawable.ic_file, contentDescription = "选择文件", onClick = onFile)
-                if (draft.isNotBlank() || editing) Button(onClick = onSend, enabled = !sending && draft.isNotBlank() && byteCount <= MAX_TEXT_BYTES, modifier = Modifier.height(48.dp), shape = RoundedCornerShape(13.dp)) {
-                    if (sending) CircularProgressIndicator(Modifier.size(19.dp), strokeWidth = 2.dp) else Text(if (editing) "保存" else "发送")
+                if (editing == null) {
+                    AppIconButton(iconRes = R.drawable.ic_photo, contentDescription = "选择图片", onClick = onPhoto)
+                    AppIconButton(iconRes = R.drawable.ic_file, contentDescription = "选择文件", onClick = onFile)
+                }
+                if (draft.isNotBlank() || editing != null) {
+                    Button(
+                        onClick = ::submit,
+                        enabled = canSend,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(13.dp),
+                    ) {
+                        if (sending) CircularProgressIndicator(Modifier.size(19.dp), strokeWidth = 2.dp)
+                        else Text(if (editing != null) "保存" else "发送")
+                    }
                 }
             }
             if (byteCount > 90 * 1024) {

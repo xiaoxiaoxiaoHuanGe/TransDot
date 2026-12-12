@@ -109,7 +109,7 @@ fun TimelineMessagesDarkPreview() {
                 own = false,
                 highlighted = false,
                 onCopy = PreviewNoOp,
-                onDelete = PreviewNoOp,
+                onLongPress = PreviewNoOp,
                 onDownload = PreviewNoOp,
             )
             MessageBubble(
@@ -117,7 +117,7 @@ fun TimelineMessagesDarkPreview() {
                 own = true,
                 highlighted = false,
                 onCopy = PreviewNoOp,
-                onDelete = PreviewNoOp,
+                onLongPress = PreviewNoOp,
                 onDownload = PreviewNoOp,
             )
             UploadCard(

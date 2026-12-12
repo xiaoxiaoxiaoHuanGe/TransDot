@@ -30,6 +30,9 @@ enum class TimelineConnectionState {
     Offline,
 }
 
+internal fun appendSharedText(draft: String, shared: String): String =
+    if (draft.isEmpty() || draft.endsWith('\n')) draft + shared else "$draft\n$shared"
+
 data class CompletedDownload(val message: TimelineMessage, val destination: Uri)
 
 data class TimelineUiState(
@@ -75,13 +78,16 @@ class TimelineViewModel(
 
     private var savedDraft = ""
     fun beginEdit(message: TimelineMessage) {
-        if (message.type != "text" || mutableUiState.value.isSending) return
-        if (mutableUiState.value.editing == null) savedDraft = mutableUiState.value.draft
-        mutableUiState.update { it.copy(editing = message, draft = message.textContent.orEmpty(), errorMessage = null) }
+        val state = mutableUiState.value
+        if (state.isSending || state.editing != null || state.isDeleting || state.deleteTargets.isNotEmpty()) return
+        val current = state.messages.firstOrNull { it.id == message.id && it.type == "text" } ?: return
+        savedDraft = state.draft
+        mutableUiState.update { it.copy(editing = current, draft = current.textContent.orEmpty(), errorMessage = null) }
     }
     fun cancelEdit() {
-        if (mutableUiState.value.isSending) return
+        if (mutableUiState.value.isSending || mutableUiState.value.editing == null) return
         mutableUiState.update { it.copy(editing = null, draft = savedDraft, errorMessage = null) }
+        savedDraft = ""
     }
     private var started = false
     private var connection: RealtimeConnection? = null
@@ -112,6 +118,7 @@ class TimelineViewModel(
     }
 
     fun updateDraft(value: String) {
+        if (mutableUiState.value.isSending && mutableUiState.value.editing != null) return
         mutableUiState.update { it.copy(draft = value, errorMessage = null) }
     }
 
@@ -125,14 +132,17 @@ class TimelineViewModel(
             runCatching { if (editing == null) repository.sendText(activeSession, content) else repository.edit(activeSession, editing, content) }
                 .onSuccess { created ->
                     mutableUiState.update {
+                        // A delete notification can arrive while the edit request is in flight.
+                        if (editing != null && it.editing?.id != editing.id) return@update it.copy(isSending = false)
                         it.copy(
                             messages = mergeMessages(it.messages, listOf(created)),
-                            draft = if (editing == null) "" else savedDraft,
+                            draft = if (editing != null) savedDraft else if (it.draft == content) "" else it.draft,
                             editing = null,
                             searchResults = if (editing == null) it.searchResults else emptyList(),
                             isSending = false,
                         )
                     }
+                    if (editing != null) savedDraft = ""
                 }
                 .onFailure { failure -> handleFailure(failure) { it.copy(isSending = false) } }
         }
@@ -238,13 +248,16 @@ class TimelineViewModel(
     }
 
     fun requestDelete(messages: List<TimelineMessage>) {
-        if (messages.isEmpty()) return
-        mutableUiState.update { it.copy(deleteTargets = messages, errorMessage = null) }
+        val state = mutableUiState.value
+        if (messages.isEmpty() || state.isDeleting || state.editing != null || state.deleteTargets.isNotEmpty()) return
+        val ids = messages.mapTo(mutableSetOf()) { it.id }
+        val targets = state.messages.filter { it.id in ids }
+        if (targets.isNotEmpty()) mutableUiState.update { it.copy(deleteTargets = targets, errorMessage = null) }
     }
 
     fun cancelDelete() {
         if (mutableUiState.value.isDeleting) return
-        mutableUiState.update { it.copy(deleteTargets = emptyList()) }
+        mutableUiState.update { it.copy(deleteTargets = emptyList(), errorMessage = null) }
     }
 
     fun confirmDelete() {
@@ -252,21 +265,23 @@ class TimelineViewModel(
         val targets = mutableUiState.value.deleteTargets
         if (targets.isEmpty()) return
         if (mutableUiState.value.isDeleting) return
-        mutableUiState.update { it.copy(isDeleting = true) }
+        mutableUiState.update { it.copy(isDeleting = true, errorMessage = null) }
         viewModelScope.launch {
             val deletedIds = mutableSetOf<String>()
             var failure: Throwable? = null
             for (target in targets) {
                 runCatching { repository.delete(activeSession, target.id) }
                     .onSuccess { deletedIds += target.id }
-                    .onFailure { error -> failure = error }
+                    .onFailure { error ->
+                        if (error is TimelineFailure.NotFound) deletedIds += target.id else failure = error
+                    }
                 if (failure != null) break
             }
             mutableUiState.update {
                 it.copy(
                     messages = it.messages.filterNot { message -> message.id in deletedIds },
                     searchResults = it.searchResults.filterNot { message -> message.id in deletedIds },
-                    deleteTargets = targets.filterNot { target -> target.id in deletedIds },
+                    deleteTargets = it.deleteTargets.filterNot { target -> target.id in deletedIds },
                     isDeleting = false,
                 )
             }
@@ -415,14 +430,25 @@ class TimelineViewModel(
             is TimelineEvent.Created -> mutableUiState.update {
                 it.copy(messages = mergeMessages(it.messages, listOf(event.message)))
             }
-            is TimelineEvent.Deleted -> mutableUiState.update {
-                it.copy(
-                    messages = it.messages.filterNot { message -> message.id == event.messageId },
-                    deleteTargets = it.deleteTargets.filterNot { message -> message.id == event.messageId },
-                    editing = it.editing?.takeUnless { message -> message.id == event.messageId },
-                    errorMessage = if (it.editing?.id == event.messageId) "编辑的消息已删除，输入内容已保留。" else it.errorMessage,
-                    searchResults = it.searchResults.filterNot { message -> message.id == event.messageId },
-                )
+            is TimelineEvent.Deleted -> {
+                val interrupted = mutableUiState.value.editing?.id == event.messageId
+                mutableUiState.update {
+                    val recovered = when {
+                        !interrupted -> it.draft
+                        it.draft == it.editing?.textContent || it.draft.isEmpty() -> savedDraft
+                        savedDraft.isEmpty() -> it.draft
+                        else -> savedDraft + "\n" + it.draft
+                    }
+                    it.copy(
+                        messages = it.messages.filterNot { message -> message.id == event.messageId },
+                        deleteTargets = it.deleteTargets.filterNot { message -> message.id == event.messageId },
+                        editing = if (interrupted) null else it.editing,
+                        draft = recovered,
+                        errorMessage = if (interrupted) "正在编辑的消息已被删除，草稿已保留。" else it.errorMessage,
+                        searchResults = it.searchResults.filterNot { message -> message.id == event.messageId },
+                    )
+                }
+                if (interrupted) savedDraft = ""
             }
             is TimelineEvent.FileExpired -> mutableUiState.update { state ->
                 state.copy(messages = state.messages.map { message ->
