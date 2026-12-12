@@ -15,8 +15,12 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 mod session_profile;
 mod panel;
+mod downloads;
 
 const DEFAULT_SHORTCUT: &str = "Ctrl+Alt+T";
+// Both windows may share the same WebView2 environment. Keep their arguments
+// identical so that the receiver can keep working while hidden in the tray.
+const BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion,msWebOOUI,msPdfOOUI";
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -248,6 +252,7 @@ async fn configure_server(
     // an isolated origin guard and fresh initialization script.
     if let Some(remote) = app.get_webview_window("remote") {
         if previous != origin {
+            app.state::<downloads::Downloads>().cancel();
             remote.destroy().map_err(|e| e.to_string())?;
         } else {
             panel::present(&remote, false)?;
@@ -342,6 +347,7 @@ fn open_settings(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
+        .additional_browser_args(BROWSER_ARGS)
         .title("TransDot · 设置")
         .theme(panel::dark_mode(app).map(|dark| if dark {tauri::Theme::Dark} else {tauri::Theme::Light}))
         .inner_size(434.0, 490.0)
@@ -373,6 +379,7 @@ fn open_remote(app: &AppHandle, origin: &str, visible: bool) -> Result<(), Strin
         serde_json::to_string(origin).map_err(|e| e.to_string())?,
     );
     let window = WebviewWindowBuilder::new(app, "remote", WebviewUrl::App("launch.html".into()))
+        .additional_browser_args(BROWSER_ARGS)
         .title("TransDot")
         .inner_size(panel::WIDTH, panel::HEIGHT)
         .min_inner_size(356.0, 454.0)
@@ -386,6 +393,9 @@ fn open_remote(app: &AppHandle, origin: &str, visible: bool) -> Result<(), Strin
         .enable_clipboard_access()
         .initialization_script(script)
         .on_page_load(move |window, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                window.state::<downloads::Downloads>().cancel();
+            }
             if payload.event() == tauri::webview::PageLoadEvent::Finished && panel::is_launch(payload.url()) {
                 panel::load(window, allowed_origin.clone());
             }
@@ -410,6 +420,7 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -426,7 +437,9 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             get_settings, configure_server, configure_shortcut, set_preference, copy_text, copy_image_png,
-            clipboard_enabled, receiver_diagnostic, panel::panel_action
+            clipboard_enabled, receiver_diagnostic, panel::panel_action,
+            downloads::lan_begin, downloads::lan_append, downloads::lan_finish,
+            downloads::lan_abort, downloads::lan_open_folder, downloads::lan_received
         ])
         .setup(|app| {
             let handle = app.handle();
@@ -436,6 +449,7 @@ fn main() {
                 .unwrap_or_else(|_| DEFAULT_SHORTCUT.to_string());
             app.manage(Shared(Mutex::new(initial.clone())));
             app.manage(panel::Panel::default());
+            app.manage(downloads::Downloads::default());
             app.manage(ReceiverStatus(Mutex::new("等待桌面面板连接".into())));
             if initial.shortcut != saved_shortcut { let _ = save_settings(handle, &initial); }
             if handle.global_shortcut().register(initial.shortcut.as_str()).is_err() {
@@ -486,7 +500,10 @@ fn main() {
                         if let Some(w) = app.get_webview_window("remote") { panel::dismiss(&w); }
                         let _ = open_settings(app);
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        app.state::<downloads::Downloads>().cancel();
+                        app.exit(0);
+                    }
                     _ => (),
                 })
                 .on_tray_icon_event(|tray, event| {

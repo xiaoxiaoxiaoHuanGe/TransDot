@@ -7,10 +7,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
@@ -52,6 +52,7 @@ interface LanDataChannelObserver {
     fun onText(text: String) {}
     fun onBinary(bytes: ByteArray) {}
     fun onBufferedAmountChange(previousAmount: Long) {}
+    fun onOverflow() = onClosed()
     fun onClosed()
 }
 
@@ -81,13 +82,16 @@ interface LanPeerFactory {
 }
 
 interface LanTransferPeer {
+    val sessionId: String? get() = null
     val state: StateFlow<LanPeerState>
     val messages: Flow<LanChannelMessage>
     fun start()
     fun beginFile(fileId: String): Boolean
+    fun beginSending(fileId: String, session: String?): Boolean = session == sessionId && beginFile(fileId)
     fun finishFile(fileId: String)
     fun sendControl(frame: LanControlFrame): Boolean
     suspend fun sendBinary(bytes: ByteArray): Boolean
+    suspend fun sendFileBinary(fileId: String, bytes: ByteArray): Boolean = sendBinary(bytes)
     fun reconnect(): Boolean
     fun close()
 }
@@ -102,28 +106,37 @@ class LanPeerEngine(
     override val state: StateFlow<LanPeerState> = mutableState.asStateFlow()
     private val closed = AtomicBoolean(false)
     private var peer: LanPeerConnection? = null
-    private var channel: LanDataChannel? = null
+    @Volatile private var channel: LanDataChannel? = null
     private var signalJob: Job? = null
     private var timeoutJob: Job? = null
-    private val bufferedChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    // The drain callback may race the initial high-water read. Keep one pending wake-up.
+    private val bufferedChanges = Channel<Unit>(Channel.CONFLATED)
     private var activeFileId: String? = null
-    private val incomingMessages = Channel<LanChannelMessage>(Channel.UNLIMITED)
+    private val incomingMessages = Channel<Pair<Long, LanChannelMessage>>(256)
     private val pendingRemoteIce = mutableListOf<LanIceCandidate>()
     private var remoteDescriptionSet = false
-    private var activeSessionId: String? = null
-    private var peerGeneration = 0L
-    override val messages: Flow<LanChannelMessage> = incomingMessages.receiveAsFlow()
+    @Volatile private var activeSessionId: String? = null
+    override val sessionId get() = activeSessionId
+    @Volatile private var peerGeneration = 0L
+    override val messages: Flow<LanChannelMessage> = incomingMessages.receiveAsFlow().transform { (generation, message) ->
+        if (generation == peerGeneration && !closed.get()) emit(message)
+    }
 
     override fun start() {
         if (closed.get() || signalJob != null) return
         createPeer()
         mutableState.value = LanPeerState.Waiting
-        signalJob = scope.launch {
+        signalJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             signals.events.collect { event ->
                 when (event) {
                     is LanSignalEvent.PeerOnline -> {
+                        if (activeSessionId != null && activeSessionId != event.sessionId) prepareForNextPeer()
                         if (peer == null) createPeer()
                         setActiveSession(event.sessionId)
+                    }
+                    LanSignalEvent.Waiting -> {
+                        activeSessionId = null
+                        prepareForNextPeer()
                     }
                     is LanSignalEvent.Offer -> if (isActiveSession(event.sessionId)) acceptOffer(event.sdp)
                     is LanSignalEvent.Ice -> if (isActiveSession(event.sessionId)) acceptIce(event.ice)
@@ -262,12 +275,14 @@ class LanPeerEngine(
         }
         val previous = this.channel
         this.channel = channel
+        if (previous != null) bufferedChanges.trySend(Unit)
         channel.setObserver(object : LanDataChannelObserver {
             override fun onOpen() = openIfCurrent(channel, generation)
             override fun onText(text: String) = textIfCurrent(channel, generation, text)
             override fun onBinary(bytes: ByteArray) = binaryIfCurrent(channel, generation, bytes)
             override fun onBufferedAmountChange(previousAmount: Long) = bufferIfCurrent(channel, generation)
             override fun onClosed() = closeIfCurrent(channel, generation)
+            override fun onOverflow() = failIfCurrent(generation, "LAN_RECEIVE_OVERFLOW")
         })
         previous?.close()
         if (channel.isOpen) openIfCurrent(channel, generation)
@@ -284,31 +299,39 @@ class LanPeerEngine(
     override fun onOpen() { channel?.let { openIfCurrent(it, peerGeneration) } }
 
     override fun onBufferedAmountChange(previousAmount: Long) {
-        if (channel?.bufferedAmount?.let { it <= LAN_BUFFER_LOW_BYTES } == true) bufferedChanges.tryEmit(Unit)
+        if (channel?.bufferedAmount?.let { it <= LAN_BUFFER_LOW_BYTES } == true) bufferedChanges.trySend(Unit)
     }
 
     @Synchronized
     private fun bufferIfCurrent(channel: LanDataChannel, generation: Long) {
-        if (isCurrentChannel(channel, generation) && channel.bufferedAmount <= LAN_BUFFER_LOW_BYTES) bufferedChanges.tryEmit(Unit)
+        if (isCurrentChannel(channel, generation) && channel.bufferedAmount <= LAN_BUFFER_LOW_BYTES) bufferedChanges.trySend(Unit)
     }
 
     override fun onText(text: String) {
-        incomingMessages.trySend(LanChannelMessage.Control(text))
+        enqueue(LanChannelMessage.Control(text))
     }
 
     @Synchronized
     private fun textIfCurrent(channel: LanDataChannel, generation: Long, text: String) {
-        if (isCurrentChannel(channel, generation)) incomingMessages.trySend(LanChannelMessage.Control(text))
+        if (isCurrentChannel(channel, generation)) onText(text)
     }
 
     override fun onBinary(bytes: ByteArray) {
-        incomingMessages.trySend(LanChannelMessage.Binary(bytes))
+        if (bytes.size > LAN_CHUNK_BYTES) fail("LAN_PROTOCOL_ERROR")
+        else enqueue(LanChannelMessage.Binary(bytes))
+    }
+
+    private fun enqueue(message: LanChannelMessage) {
+        if (incomingMessages.trySend(peerGeneration to message).isFailure) fail("LAN_RECEIVE_OVERFLOW")
     }
 
     @Synchronized
     private fun binaryIfCurrent(channel: LanDataChannel, generation: Long, bytes: ByteArray) {
-        if (isCurrentChannel(channel, generation)) incomingMessages.trySend(LanChannelMessage.Binary(bytes))
+        if (isCurrentChannel(channel, generation)) onBinary(bytes)
     }
+
+    @Synchronized
+    override fun beginSending(fileId: String, session: String?) = session == activeSessionId && beginFile(fileId)
 
     @Synchronized
     override fun beginFile(fileId: String): Boolean {
@@ -323,17 +346,28 @@ class LanPeerEngine(
         activeFileId = null
     }
 
-    override suspend fun sendBinary(bytes: ByteArray): Boolean {
+    override suspend fun sendBinary(bytes: ByteArray): Boolean = sendChunk(null, bytes)
+
+    override suspend fun sendFileBinary(fileId: String, bytes: ByteArray) = sendChunk(fileId, bytes)
+
+    private suspend fun sendChunk(fileId: String?, bytes: ByteArray): Boolean {
         val current = channel ?: return false
-        if (!current.isOpen || bytes.size > LAN_CHUNK_BYTES) return false
+        if (bytes.size > LAN_CHUNK_BYTES) return false
         if (current.bufferedAmount > LAN_BUFFER_HIGH_BYTES) {
-            bufferedChanges.first { current !== channel || !current.isOpen || current.bufferedAmount <= LAN_BUFFER_LOW_BYTES }
+            while (current === channel && current.isOpen && current.bufferedAmount > LAN_BUFFER_LOW_BYTES) {
+                if (bufferedChanges.receiveCatching().isClosed) return false
+            }
         }
-        return current === channel && current.isOpen && current.sendBinary(bytes)
+        return synchronized(this) {
+            current === channel && (fileId == null || activeFileId == fileId) && current.isOpen && current.sendBinary(bytes)
+        }
     }
 
-    override fun sendControl(frame: LanControlFrame): Boolean =
-        channel?.takeIf { it.isOpen }?.sendText(LanProtocol.encode(frame)) == true
+    @Synchronized
+    override fun sendControl(frame: LanControlFrame): Boolean {
+        if ((frame is LanControlFrame.FileOffer || frame is LanControlFrame.FileComplete) && frame.fileId != activeFileId) return false
+        return channel?.takeIf { it.isOpen }?.sendText(LanProtocol.encode(frame)) == true
+    }
 
     @Synchronized
     override fun reconnect(): Boolean {
@@ -367,6 +401,7 @@ class LanPeerEngine(
         channel?.close()
         peer?.close()
         activeFileId = null
+        bufferedChanges.close()
         incomingMessages.close()
         mutableState.value = LanPeerState.Closed
     }
@@ -385,7 +420,7 @@ class LanPeerEngine(
         peer = null
         remoteDescriptionSet = false
         pendingRemoteIce.clear()
-        bufferedChanges.tryEmit(Unit)
+        bufferedChanges.trySend(Unit)
     }
 
     private fun callback(valid: () -> Boolean = { true }, success: (String) -> Unit): LanSdpCallback = object : LanSdpCallback {

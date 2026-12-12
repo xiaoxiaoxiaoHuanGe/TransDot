@@ -15,6 +15,18 @@ class FakeSocket implements SocketLike {
 }
 
 describe('LanSignalingClient', () => {
+  it('announces standby and reactivates without replacing a socket', () => {
+    const socket = new FakeSocket()
+    const client = new LanSignalingClient('wss://example.test/ws', () => socket, 800, { kind: 'desktop', standby: true })
+    socket.open()
+    expect(JSON.parse(socket.sent[0]).data).toEqual({ kind: 'desktop', standby: true })
+    client.setStandby(false)
+    expect(JSON.parse(socket.sent[1]).data).toEqual({ kind: 'desktop', standby: false })
+    socket.receive({ type: 'lan.peer_online', data: { session_id: 's1' } })
+    client.reconnect()
+    expect(socket.sent.slice(-2).map(s => JSON.parse(s).type)).toEqual(['lan.leave', 'lan.ready'])
+    expect(client.sessionId).toBe('')
+  })
   afterEach(() => vi.useRealTimers())
 
   it('uses the authenticated existing-origin WebSocket endpoint', () => {

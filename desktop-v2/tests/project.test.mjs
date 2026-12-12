@@ -22,9 +22,39 @@ test('the remote WebView selects a stable per-user profile before navigation', (
   assert.doesNotMatch(profiles, /read_dir\(/, 'never choose from previous Windows logons')
 })
 test('desktop version is consistent across installer, Rust binary and package', () => {
-  assert.equal(JSON.parse(read('package.json')).version, '2.2.1')
-  assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, '2.2.1')
-  assert.match(read('src-tauri/Cargo.toml'), /^version = "2\.2\.1"\s*$/m)
+  assert.equal(JSON.parse(read('package.json')).version, '2.3.0')
+  assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, '2.3.0')
+  assert.match(read('src-tauri/Cargo.toml'), /^version = "2\.3\.0"\s*$/m)
+})
+test('the settings and main WebViews share background arguments for a shared Windows profile',()=>{
+  const main=read('src-tauri/src/main.rs')
+  assert.equal(main.match(/\.additional_browser_args\(BROWSER_ARGS\)/g)?.length,2)
+  assert.match(main,/--disable-background-timer-throttling/)
+  assert.match(main,/--disable-renderer-backgrounding/)
+})
+test('the isolated Windows smoke checks standby, real RTC bytes and a non-overwriting download',()=>{
+  const smoke=read('scripts/smoke-windows.mjs')
+  assert.match(smoke,/RUNNER_ENVIRONMENT, 'github-hosted'/)
+  assert.match(smoke,/lan_discovery_v1/)
+  assert.match(smoke,/kind: 'desktop', standby: true/)
+  assert.match(smoke,/new RTCPeerConnection/)
+  assert.match(smoke,/file_verified/)
+  assert.match(smoke,/1024 \* 1024 \+ 37/)
+  assert.match(smoke,/sha256/)
+  assert.match(smoke,/ \(1\)\.bin/)
+})
+test('the installed panel can stream to Downloads without generic filesystem permissions',()=>{
+  const main=read('src-tauri/src/main.rs')
+  const remote=JSON.parse(read('src-tauri/capabilities/remote.json'))
+  assert.ok(remote.permissions.every(p=>!p.startsWith('fs:')&&!p.startsWith('shell:')))
+  assert.match(main,/downloads::lan_append/)
+  const source=read('src-tauri/src/downloads.rs')
+  assert.match(source,/InvokeBody::Raw/)
+  assert.match(source,/\.download_dir\(\)/)
+  assert.match(source,/persist_noclobber/)
+  for(const cmd of ['lan_begin','lan_append','lan_finish','lan_abort','lan_open_folder','lan_received']) {
+    assert.match(source.split('fn '+cmd+'(')[1]?.split('#[tauri::command]')[0] || '',/verify_panel/)
+  }
 })
 test('Tauri uses system WebView2 instead of embedded Chromium',()=>{
  const config=JSON.parse(read('src-tauri/tauri.conf.json'))
@@ -130,7 +160,8 @@ test('remote WebView custom clipboard commands have real Tauri ACL grants',()=>{
  const build=read('src-tauri/build.rs')
  const remote=JSON.parse(read('src-tauri/capabilities/remote.json'))
  const local=JSON.parse(read('src-tauri/capabilities/settings.json'))
- const remoteCommands=['copy_text','copy_image_png','clipboard_enabled','receiver_diagnostic','panel_action']
+ const remoteCommands=['copy_text','copy_image_png','clipboard_enabled','receiver_diagnostic','panel_action',
+   'lan_begin','lan_append','lan_finish','lan_abort','lan_open_folder','lan_received']
  const localCommands=['get_settings','configure_server','configure_shortcut','set_preference']
  assert.match(build,/AppManifest::new\(\)\.commands/)
  for(const command of [...remoteCommands,...localCommands]) {

@@ -1,8 +1,12 @@
 package com.transdot.transferassistant.lan
 
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.transdot.transferassistant.data.AppPreferences
 import com.transdot.transferassistant.data.allocateDocumentName
@@ -21,6 +25,8 @@ interface LanContentAccess {
     fun createDestination(name: String, mime: String): String
     fun openOutput(destinationId: String): OutputStream
     fun delete(destinationId: String)
+    fun publish(destinationId: String) {}
+    fun endBatch() {}
 }
 
 class AndroidLanContentAccess(
@@ -28,6 +34,13 @@ class AndroidLanContentAccess(
     private val preferences: AppPreferences,
 ) : LanContentAccess {
     override val availableBytes: Long? = null
+    private var lastTree: Uri? = null
+    private val names = mutableSetOf<String>()
+
+    override fun endBatch() {
+        lastTree = null
+        names.clear()
+    }
 
     override fun inspect(sourceId: String): LanFileMetadata? {
         val uri = Uri.parse(sourceId)
@@ -49,29 +62,56 @@ class AndroidLanContentAccess(
         requireNotNull(resolver.openInputStream(Uri.parse(sourceId)))
 
     override fun createDestination(name: String, mime: String): String {
-        val tree = preferences.load().defaultSaveTreeUri?.let(Uri::parse)
+        val custom = preferences.load().defaultSaveTreeUri
+        if (custom == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TransDot")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            return requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)).toString()
+        }
+        val tree = custom?.let(Uri::parse)
             ?: throw LanFileStoreException("DESTINATION_UNAVAILABLE")
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        val existing = mutableSetOf<String>()
-        resolver.query(children, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            while (cursor.moveToNext()) if (column >= 0) cursor.getString(column)?.let(existing::add)
+        if (lastTree != tree) {
+            endBatch()
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            resolver.query(children, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                while (cursor.moveToNext()) if (column >= 0) cursor.getString(column)?.let(names::add)
+            }
+            lastTree = tree
         }
-        return requireNotNull(DocumentsContract.createDocument(resolver, parent, mime, allocateDocumentName(name, existing))).toString()
+        val unique = allocateDocumentName(name, names)
+        val created = requireNotNull(DocumentsContract.createDocument(resolver, parent, mime, unique))
+        names.add(unique)
+        return created.toString()
     }
 
     override fun openOutput(destinationId: String): OutputStream =
         requireNotNull(resolver.openOutputStream(Uri.parse(destinationId), "w"))
 
     override fun delete(destinationId: String) {
-        DocumentsContract.deleteDocument(resolver, Uri.parse(destinationId))
+        val uri = Uri.parse(destinationId)
+        if (uri.authority == MediaStore.AUTHORITY) resolver.delete(uri, null, null)
+        else DocumentsContract.deleteDocument(resolver, uri)
+    }
+
+    override fun publish(destinationId: String) {
+        val uri = Uri.parse(destinationId)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.authority == MediaStore.AUTHORITY) {
+            val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            check(resolver.update(uri, values, null, null) == 1)
+        }
     }
 }
 
 data class LanSource(val metadata: LanFileMetadata, val input: InputStream)
 
 class LanFileStore(private val access: LanContentAccess) {
+    fun endBatch() = access.endBatch()
     fun inspect(sourceId: String): LanFileMetadata {
         val metadata = access.inspect(sourceId) ?: throw LanFileStoreException("FILE_SIZE_UNKNOWN")
         if (metadata.size < 0) throw LanFileStoreException("FILE_SIZE_UNKNOWN")
@@ -97,7 +137,8 @@ class LanFileStore(private val access: LanContentAccess) {
             throw LanFileStoreException("DESTINATION_UNAVAILABLE", error)
         }
         return try {
-            LanDestination(access, destinationId, size, access.openOutput(destinationId))
+            val out = access.openOutput(destinationId)
+            LanDestination(access, destinationId, size, if (size > LAN_CHUNK_BYTES) out.buffered(256 * 1024) else out)
         } catch (error: Exception) {
             runCatching { access.delete(destinationId) }
             throw LanFileStoreException("DESTINATION_UNAVAILABLE", error)
@@ -143,6 +184,11 @@ class LanDestination internal constructor(
         if (actual != expectedSha256) {
             runCatching { access.delete(destinationId) }
             throw LanFileStoreException("FILE_HASH_MISMATCH")
+        }
+        try {
+            access.publish(destinationId)
+        } catch (error: Exception) {
+            fail("DESTINATION_WRITE_FAILED", error)
         }
     }
 

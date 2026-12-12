@@ -12,6 +12,15 @@ import type { DirectoryHandle } from './types'
 const waitingState: LanPeerState = { status: 'waiting', items: [] }
 
 describe('LanTransferView interactions', () => {
+  it('defaults to browser downloads and keeps a manual save link', () => {
+    const markup = renderToStaticMarkup(LanTransferPanel(baseProps({ directoryStatus: 'required', peerState: {
+      status: 'connected', items: [{ id:'one', name:'x.txt', size:3, direction:'receiving', status:'completed', transferredBytes:3,
+        speedBytesPerSecond:42, progress:1, downloadUrl:'blob:one' }],
+    } })))
+    expect(markup).toContain('浏览器默认下载')
+    expect(markup).toContain('href="blob:one"')
+    expect(markup).toContain('download="x.txt"')
+  })
   it('offers a first-time receive folder selection and recovers revoked permission', async () => {
     await expect(restoreReceiveDirectory({ load: async () => undefined })).resolves.toEqual({ status: 'required' })
     const revoked = fakeDirectory('prompt')

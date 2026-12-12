@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"transdot.local/transfer-assistant/server/internal/deviceauth"
+	"transdot.local/transfer-assistant/server/internal/devices"
 	"transdot.local/transfer-assistant/server/internal/lantransfer"
 	"transdot.local/transfer-assistant/server/internal/messages"
 	"transdot.local/transfer-assistant/server/internal/realtime"
@@ -40,16 +41,17 @@ func websocketEndpoint(
 			logger.Warn("accept websocket", "error", err)
 			return
 		}
-		defer connection.CloseNow()
 		connection.SetReadLimit(websocketReadLimit)
 
-		subscription := hub.Subscribe(device.ID)
-		defer hub.Unsubscribe(subscription)
 		connectionID := uuid.NewString()
+		subscription := hub.SubscribeConnection(device.ID, connectionID)
+		defer hub.Unsubscribe(subscription)
 		if lanBroker != nil {
 			defer func() { publishLANDeliveries(hub, lanBroker.LeaveConnection(device.ID, connectionID)) }()
 		}
-		readDone := make(chan error, 1)
+		readDone := make(chan struct{})
+		// Stop the reader before unregistering this socket so a final ready cannot leave a stale peer.
+		defer func() { connection.CloseNow(); <-readDone }()
 		go readWebsocket(connection, device, hub, lanBroker, readDone, connectionID)
 		pingTicker := time.NewTicker(30 * time.Second)
 		defer pingTicker.Stop()
@@ -102,11 +104,11 @@ func websocketEndpoint(
 	}
 }
 
-func readWebsocket(connection *websocket.Conn, device deviceauth.Device, hub *realtime.Hub, broker *lantransfer.Broker, done chan<- error, connectionID string) {
+func readWebsocket(connection *websocket.Conn, device deviceauth.Device, hub *realtime.Hub, broker *lantransfer.Broker, done chan<- struct{}, connectionID string) {
+	defer close(done)
 	for {
 		messageType, contents, err := connection.Read(context.Background())
 		if err != nil {
-			done <- err
 			return
 		}
 		if device.ExpiresAt != nil && !time.Now().Before(*device.ExpiresAt) {
@@ -119,17 +121,13 @@ func readWebsocket(connection *websocket.Conn, device deviceauth.Device, hub *re
 		decoder := json.NewDecoder(bytes.NewReader(contents))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&signal); err != nil {
-			publishLANError(hub, device.ID, "LAN_SIGNAL_INVALID")
+			publishLANError(hub, device.ID, connectionID, "LAN_SIGNAL_INVALID")
 			continue
 		}
-		lanDevice := lantransfer.Device{ID: device.ID, Type: device.Type, ConnectionID: connectionID}
-		if signal.Type == lantransfer.SignalReady {
-			publishLANDeliveries(hub, broker.Ready(lanDevice, time.Now().UTC()))
-			continue
-		}
+		lanDevice := lantransfer.Device{ID: device.ID, Type: device.Type, ConnectionID: connectionID, Name: device.DisplayName, Trusted: device.Mode == devices.Trusted}
 		deliveries, err := broker.Handle(lanDevice, signal, time.Now().UTC())
 		if err != nil {
-			publishLANError(hub, device.ID, lanErrorCode(err))
+			publishLANError(hub, device.ID, connectionID, lanErrorCode(err))
 			continue
 		}
 		publishLANDeliveries(hub, deliveries)
@@ -138,15 +136,15 @@ func readWebsocket(connection *websocket.Conn, device deviceauth.Device, hub *re
 
 func publishLANDeliveries(hub *realtime.Hub, deliveries []lantransfer.Delivery) {
 	for _, delivery := range deliveries {
-		hub.PublishTo(delivery.DeviceID, delivery.Signal.Type, map[string]any{
+		hub.PublishToConnection(delivery.DeviceID, delivery.ConnectionID, delivery.Signal.Type, map[string]any{
 			"session_id": delivery.Signal.SessionID,
 			"data":       delivery.Signal.Data,
 		})
 	}
 }
 
-func publishLANError(hub *realtime.Hub, deviceID, code string) {
-	hub.PublishTo(deviceID, "lan.error", map[string]any{"code": code})
+func publishLANError(hub *realtime.Hub, deviceID, connectionID, code string) {
+	hub.PublishToConnection(deviceID, connectionID, "lan.error", map[string]any{"code": code})
 }
 
 func lanErrorCode(err error) string {

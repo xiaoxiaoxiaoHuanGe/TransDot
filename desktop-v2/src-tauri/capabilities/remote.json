@@ -18,6 +18,12 @@
     "allow-copy-image-png",
     "allow-clipboard-enabled",
     "allow-receiver-diagnostic",
-    "allow-panel-action"
+    "allow-panel-action",
+    "allow-lan-begin",
+    "allow-lan-append",
+    "allow-lan-finish",
+    "allow-lan-abort",
+    "allow-lan-open-folder",
+    "allow-lan-received"
   ]
 }

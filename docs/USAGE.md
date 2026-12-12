@@ -13,7 +13,7 @@ TransDot 是一个自托管的 Android 与 Web 文件传输工具。服务端、
 - Android 长按消息即可选择。点按其他气泡逐条勾选，再长按另一条可选连续区间。仅选择一条文字时，点顶部「编辑」修改原消息。
 - 首次部署通过 Web 二维码绑定 Android Master，无需手动输入密钥。
 - APP 重装后可在 Web 点击“重新绑定手机”，新 APP 扫码后自动恢复连接；旧手机凭据立即失效。
-- Android 与最新版 Chrome/Edge 位于同一局域网时，可使用 WebRTC 局域网快传，文件内容不经过云服务器。
+- Android 与 Windows 桌面版或最新版 Chrome/Edge 位于同一局域网时，可使用 WebRTC 局域网快传，文件内容不经过云服务器。
 - 普通代码升级保留服务器身份、设备绑定、消息和文件，不需要重新初始化。
 
 ## 运行条件
@@ -23,7 +23,7 @@ TransDot 是一个自托管的 Android 与 Web 文件传输工具。服务端、
 | 云服务器 | Linux、Docker、Docker Compose；推荐使用 1Panel 管理 HTTPS 反向代理。 |
 | 本地调试 | Windows/Linux/macOS、Docker Desktop 或 Docker Engine。 |
 | Android | Android 6.0 及以上。正式 APK 只连接 HTTPS 服务。 |
-| Web | 最新版 Chrome 或 Edge；局域网快传的目录授权依赖 File System Access API。 |
+| Web | 最新版 Chrome 或 Edge；自选接收目录需要 File System Access API。 |
 
 正式 APK 从 [GitHub Releases](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases) 下载。每个版本同时提供体积较小的 `arm64-v8a` 包（适合绝大多数现代安卓手机）和兼容 32 位 ARM、x86、x86_64 的 `universal` 通用包；不确定设备架构时选择通用包。
 
@@ -152,22 +152,25 @@ Invoke-RestMethod http://localhost:5757/healthz
 
 ## 局域网快传
 
-局域网快传使用服务器的 HTTPS/WSS 连接交换信令，文件名、大小、哈希和文件内容通过 WebRTC DataChannel 在 Android 与浏览器之间直接传输，不写入服务器数据库或文件卷。
+局域网快传使用服务器的 HTTPS/WSS 连接交换信令，文件名、大小、哈希和文件内容通过 WebRTC DataChannel 在 Android 与电脑之间直接传输，不写入服务器数据库或文件卷。
 
 使用步骤：
 
-1. Android 与电脑连接同一个非隔离局域网，并登录同一个 TransDot 实例。
-2. Web 使用最新版 Chrome/Edge，打开“局域网快传”。
-3. Web 首次选择接收文件夹并授权，之后自动接收。
-4. Android 首次选择默认接收文件夹，之后自动接收。
-5. 任一端可多选文件，队列按顺序逐个传输。
+1. 手机与电脑连接同一个可互访的局域网，并登录同一个 TransDot 实例。
+2. 常用设备保持 Windows 客户端运行或保持网页版打开。临时设备须先打开快传页面。
+3. 手机上打开「快传」。只有一台可信电脑在线时会自动连接。出现多台电脑或临时设备时，点选目标。
+4. 连接后从任一端选择文件发送。一次可选多个文件，按顺序传输。
+
+Windows 默认直接保存到系统「下载」文件夹，重名自动编号。网页按浏览器下载设置保存，浏览器若开启逐次询问或限制多文件下载，仍可能弹出提示。电脑升级后不再沿用旧版强制选择的文件夹。若想指定目录，在快传页更改一次即可。
+
+Android 10 及以上默认保存在「下载 / TransDot」，旧系统首次使用需选择目录。手机已有的自选目录会保留。
 
 限制：
 
 - 每批最多 20 个文件，单文件最大 2 GiB。
 - 使用 64 KiB 分块并在完成前校验 SHA-256。
 - 不支持断点续传；取消、断线或校验失败会删除未完成文件。
-- 8 秒内无法建立直连会明确失败，不会退回云端上传。
+- 直连超时会提示失败，不会退回云端上传。
 - 只使用 Host ICE，不依赖 STUN/TURN。访客 Wi-Fi、AP 隔离、VPN 或防火墙可能阻止直连。
 
 ## 云端时间线限制

@@ -54,6 +54,7 @@ export class LanSignalingClient {
     private readonly url: string = lanWebSocketURL(window.location),
     private readonly socketFactory: (url: string) => SocketLike = (address) => new WebSocket(address),
     private readonly reconnectDelayMs = 800,
+    private presence: { kind: 'web' | 'desktop', standby: boolean } = { kind: 'web', standby: false },
   ) {
     this.connect()
   }
@@ -66,7 +67,36 @@ export class LanSignalingClient {
   sendOffer(sdp: string) { return this.send('lan.offer', { sdp }) }
   sendAnswer(sdp: string) { return this.send('lan.answer', { sdp }) }
   markConnected() { return this.send('lan.connected') }
-  cancel() { return this.send('lan.cancel') }
+  cancel() {
+    const sent = this.send('lan.cancel')
+    if (sent) this.sessionId = ''
+    return sent
+  }
+
+  setStandby(standby: boolean) {
+    if (this.presence.standby === standby) return
+    this.presence = { ...this.presence, standby }
+    this.ready()
+  }
+
+  reconnect() {
+    if (this.disposed) return false
+    if (this.socket.readyState === 1) {
+      if (this.sessionId) this.send('lan.leave')
+      this.sessionId = ''
+      this.ready()
+    } else if (this.socket.readyState > 1) {
+      if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+      this.connect()
+    }
+    return true
+  }
+
+  private ready() {
+    if (!this.disposed && this.socket.readyState === 1) {
+      this.sendRaw({ type: 'lan.ready', data: this.presence, timestamp: new Date().toISOString() })
+    }
+  }
 
   sendICE(ice: LanIceCandidate) {
     if (!isHostCandidate(ice.candidate) || ice.sdpMLineIndex === null) return false
@@ -92,7 +122,7 @@ export class LanSignalingClient {
     this.socket = socket
     socket.onopen = () => {
       if (socket !== this.socket || this.disposed) return
-      this.sendRaw({ type: 'lan.ready', timestamp: new Date().toISOString() })
+      this.ready()
     }
     socket.onmessage = (event) => { if (socket === this.socket && !this.disposed) this.receive(event.data) }
     socket.onerror = () => {

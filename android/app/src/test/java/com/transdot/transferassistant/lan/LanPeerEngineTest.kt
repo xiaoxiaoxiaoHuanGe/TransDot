@@ -16,6 +16,35 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class LanPeerEngineTest {
     @Test
+    fun closeReleasesBlockedWriterEvenWhenNoDrainCallbackArrives() = runTest {
+        val factory = FakeLanPeerFactory()
+        val engine = LanPeerEngine(FakeLanSignals(), factory, backgroundScope)
+        engine.start(); runCurrent()
+        factory.peer.emitDataChannel()
+        val channel = factory.peer.channel as FakeChannel
+        channel.open(); channel.buffered = LAN_BUFFER_HIGH_BYTES + 1
+        var result: Boolean? = null
+        backgroundScope.launch { result = engine.sendBinary(byteArrayOf(1)) }
+        runCurrent()
+        engine.close()
+        runCurrent()
+        assertEquals(false, result)
+    }
+
+    @Test
+    fun stopsAnOverloadedReceiverRatherThanSilentlyDroppingChunks() = runTest {
+        val factory = FakeLanPeerFactory()
+        val engine = LanPeerEngine(FakeLanSignals(), factory, backgroundScope)
+        engine.start(); runCurrent()
+        factory.peer.emitDataChannel()
+        val channel = factory.peer.channel as FakeChannel
+        channel.open()
+        val chunk = ByteArray(LAN_CHUNK_BYTES)
+        repeat(1024) { channel.bytes(chunk) }
+        assertEquals(LanPeerState.Failed("LAN_RECEIVE_OVERFLOW"), engine.state.value)
+    }
+
+    @Test
     fun acceptsOfferCreatesAnswerAndUsesEmptyIceAndOrderedChannel() = runTest {
         val signals = FakeLanSignals()
         val factory = FakeLanPeerFactory()

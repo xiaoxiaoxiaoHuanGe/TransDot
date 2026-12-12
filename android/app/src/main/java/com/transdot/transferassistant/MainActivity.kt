@@ -309,13 +309,17 @@ private fun PairingContent(
             }
             val resources: LanResources = viewModel(key = "lan-$profileId-$lanGeneration", factory = lanFactory)
             val lanState by resources.model.uiState.collectAsStateWithLifecycle()
+            val discovery by resources.signaling.discovery.collectAsStateWithLifecycle()
             LanTransferScreen(
                 state = lanState,
                 receiveFolderLabel = downloadDestinationManager.folderLabel(),
-                onFilesSelected = { resources.model.enqueue(it.map(Uri::toString)) },
+                discovery = discovery,
+                onSelectComputer = resources.signaling::select,
+                onSwitchComputer = resources.signaling::switchComputer,
+                onFilesSelected = { uris, session -> resources.model.enqueue(uris.map(Uri::toString), session) },
                 onReceiveFolderSelected = onDefaultSaveTreeChanged,
                 onRetry = resources.model::retry,
-                onCancel = resources.model::cancelActive,
+                onCancel = resources.model::cancel,
                 onReconnect = resources.model::reconnect,
                 onClearError = resources.model::clearError,
                 onBack = {
@@ -397,7 +401,7 @@ private fun PairingContent(
 
 private class LanResources(
     val model: LanTransferViewModel,
-    private val signaling: LanSignalingClient,
+    val signaling: LanSignalingClient,
     private val scope: CoroutineScope,
 ) : ViewModel(), AutoCloseable {
     private var closed = false

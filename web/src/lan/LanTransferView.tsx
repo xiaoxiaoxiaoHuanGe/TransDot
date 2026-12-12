@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type ReactElement } from 'react'
 import { DirectoryHandleStore, ensureDirectoryPermission } from './directoryStore'
+import { BrowserDownloadSink } from './browserSink'
 import { LanPeer, type LanPeerState } from './peer'
 import { LanSignalingClient } from './signaling'
 import type { DirectoryHandle } from './types'
@@ -12,7 +13,7 @@ type DirectoryStoreLike = {
   clear?(): Promise<void>
 }
 
-type LanPeerLike = Pick<LanPeer, 'state' | 'subscribe' | 'setReceiveDirectory' | 'sendFiles' | 'retry' | 'cancelTransfer' | 'close'>
+type LanPeerLike = Pick<LanPeer, 'state' | 'subscribe' | 'setReceiveDirectory' | 'setReceiveSink' | 'setStandby' | 'reconnect' | 'forgetDownload' | 'sendFiles' | 'retry' | 'cancelTransfer' | 'close'>
 
 export type LanTransferPanelProps = {
   peerState: LanPeerState
@@ -25,11 +26,18 @@ export type LanTransferPanelProps = {
   onSelectFiles(files: File[]): void
   onRetry(fileId: string): void
   onCancel(): void
+  onReconnect?(): void
+  onResetDirectory?(): void
+  canChooseDirectory?: boolean
 }
 
 export type LanTransferViewProps = {
   onBack(): void
-  createPeer?: () => LanPeerLike
+  visible?: boolean
+  standbyEnabled?: boolean
+  temporary?: boolean
+  onOpen?(): void
+  createPeer?: (standby: boolean) => LanPeerLike
   directoryStore?: DirectoryStoreLike
   chooseDirectory?: () => Promise<DirectoryHandle>
 }
@@ -50,6 +58,10 @@ export async function restoreReceiveDirectory(store: DirectoryStoreLike): Promis
 
 export function LanTransferView({
   onBack,
+  visible = true,
+  standbyEnabled = false,
+  temporary = false,
+  onOpen,
   createPeer = createDefaultPeer,
   directoryStore = defaultDirectoryStore,
   chooseDirectory = defaultChooseDirectory,
@@ -60,18 +72,31 @@ export function LanTransferView({
   const [directoryHandle, setDirectoryHandle] = useState<DirectoryHandle>()
   const [connectSecondsRemaining, setConnectSecondsRemaining] = useState(8)
   const [selectionError, setSelectionError] = useState('')
+  const [downloads, setDownloads] = useState<BrowserDownloadSink>()
+  const [dismissed, setDismissed] = useState('')
+  const enabled = visible || (standbyEnabled && !temporary)
 
   useEffect(() => {
-    const ownedPeer = createPeer()
+    if (!enabled) return
+    const ownedPeer = createPeer(!visible)
+    const sink = new BrowserDownloadSink(undefined, undefined, url => ownedPeer.forgetDownload(url))
+    ownedPeer.setReceiveSink(sink)
+    setDownloads(sink)
     setPeer(ownedPeer)
     const unsubscribe = ownedPeer.subscribe(setPeerState)
     return () => {
       unsubscribe()
       ownedPeer.close()
+      sink.dispose()
     }
-  }, [createPeer])
+  }, [createPeer, enabled])
 
   useEffect(() => {
+    if (enabled && peerState.status !== 'transferring') peer?.setStandby(!visible)
+  }, [enabled, visible, peer, peerState.status])
+
+  useEffect(() => {
+    if (!enabled || temporary) return
     let active = true
     restoreReceiveDirectory(directoryStore).then((restored) => {
       if (!active) return
@@ -79,12 +104,13 @@ export function LanTransferView({
       if ('handle' in restored) setDirectoryHandle(restored.handle)
     }).catch(() => { if (active) setDirectoryStatus('required') })
     return () => { active = false }
-  }, [directoryStore])
+  }, [directoryStore, enabled, temporary])
 
   useEffect(() => {
-    if (!peer) return
-    peer.setReceiveDirectory(directoryStatus === 'ready' ? directoryHandle : undefined)
-  }, [directoryHandle, directoryStatus, peer])
+    if (!peer || !enabled) return
+    if (directoryStatus === 'ready' && directoryHandle) peer.setReceiveDirectory(directoryHandle)
+    else if (downloads) peer.setReceiveSink(downloads)
+  }, [directoryHandle, directoryStatus, peer, downloads, enabled])
 
   useEffect(() => {
     if (peerState.status !== 'connecting') {
@@ -115,22 +141,48 @@ export function LanTransferView({
         setDirectoryStatus('denied')
         return
       }
-      await directoryStore.save?.(selected)
+      if (!temporary) await directoryStore.save?.(selected).catch(() => {})
       setDirectoryHandle(selected)
       setDirectoryStatus('ready')
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) setDirectoryStatus('denied')
     }
-  }, [chooseDirectory, directoryHandle, directoryStatus, directoryStore])
+  }, [chooseDirectory, directoryHandle, directoryStatus, directoryStore, temporary])
 
   const leave = useCallback(() => {
-    peer?.close()
+    if (!standbyEnabled && peer?.state.status === 'transferring' && !window.confirm('退出将中断当前传输，确定退出？')) return
+    setDismissed(peer?.state.items.at(-1)?.id || '')
+    if (temporary) {
+      setDirectoryHandle(undefined)
+      setDirectoryStatus('required')
+    }
     onBack()
-  }, [onBack, peer])
+  }, [onBack, peer, standbyEnabled, temporary])
+
+  if (!visible) {
+    const active = peerState.items.find(item => item.id === peerState.currentFileId)
+    const last = active ?? peerState.items.at(-1)
+    if (!enabled || !last || (!active && dismissed === last.id)) return null
+    return <div className="lan-activity" role="status">
+      <button type="button" onClick={onOpen}>
+        <strong>{last.name}</strong>
+        <span>{active ? `${Math.round(active.progress * 100)}% · ${formatSpeed(active.speedBytesPerSecond)}`
+          : last.downloadUrl ? '已校验 · 查看下载' : fileStatusLabel(last.status, last.error)}</span>
+      </button>
+      {!active && <button type="button" aria-label="关闭传输提示" onClick={() => setDismissed(last.id)}>×</button>}
+    </div>
+  }
 
   return <LanTransferPanel
     peerState={peerState}
-    directoryStatus={directoryStatus}
+    directoryStatus={temporary && directoryStatus === 'loading' ? 'required' : directoryStatus}
+    canChooseDirectory={'showDirectoryPicker' in window || chooseDirectory !== defaultChooseDirectory}
+    onReconnect={() => { peer?.reconnect() }}
+    onResetDirectory={() => {
+      setDirectoryHandle(undefined)
+      setDirectoryStatus('required')
+      if (!temporary) void directoryStore.clear?.().catch(() => {})
+    }}
     directoryName={directoryHandle?.name}
     selectionError={selectionError}
     connectSecondsRemaining={connectSecondsRemaining}
@@ -160,13 +212,17 @@ export function LanTransferPanel({
   onSelectFiles,
   onRetry,
   onCancel,
+  onReconnect, onResetDirectory, canChooseDirectory = true,
 }: LanTransferPanelProps): ReactElement {
   const current = peerState.items.find((item) => item.id === peerState.currentFileId)
   const completed = peerState.items.filter((item) => item.status === 'completed').length
   const canSend = peerState.status === 'connected' || peerState.status === 'transferring'
 
   return (
-    <div className="lan-shell">
+    <div className="lan-shell" onDragOver={event => event.preventDefault()} onDrop={event => {
+      event.preventDefault()
+      if (canSend && event.dataTransfer.files.length) onSelectFiles(Array.from(event.dataTransfer.files))
+    }}>
       <header className="timeline-topbar lan-topbar">
         <div className="timeline-heading">
           <button className="lan-back" type="button" onClick={onBack} aria-label="返回时间线">
@@ -174,11 +230,12 @@ export function LanTransferPanel({
           </button>
           <div>
             <h1>局域网快传</h1>
-            <p>Android Master ↔ Windows</p>
+            {peerState.peer?.name && <p>{peerState.peer.name}</p>}
           </div>
         </div>
         <span className={`connection-badge connection-badge--${peerState.status}`} role="status">
           <span aria-hidden="true" />{connectionLabel(peerState, connectSecondsRemaining)}
+          {peerState.status === 'failed' && <button className="batch-action" type="button" onClick={onReconnect}>重新连接</button>}
         </span>
       </header>
 
@@ -187,39 +244,35 @@ export function LanTransferPanel({
           <div className="lan-section-heading">
             <div>
               <p className="eyebrow">接收位置</p>
-              <h2 id="lan-receive-title">{directoryStatus === 'ready' ? directoryName || '已授权文件夹' : '允许自动接收文件'}</h2>
+              <h2 id="lan-receive-title">{directoryStatus === 'ready' ? directoryName || '已授权文件夹' : '浏览器默认下载'}</h2>
             </div>
-            {directoryStatus !== 'ready' && directoryStatus !== 'loading' && (
-              <button className="batch-action batch-action--primary" type="button" onClick={onChooseDirectory}
+            {directoryStatus === 'ready' && <button className="batch-action" type="button" onClick={onResetDirectory}>恢复默认下载</button>}
+            {canChooseDirectory && directoryStatus !== 'loading' && (
+              <button className="batch-action lan-folder" type="button" onClick={onChooseDirectory}
                 aria-label={directoryActionLabel(directoryStatus)}>
                 <FolderIcon />{directoryActionLabel(directoryStatus)}
               </button>
             )}
           </div>
-          <p className="lan-supporting">
-            {directoryStatus === 'loading' ? '正在检查接收权限…'
-              : directoryStatus === 'ready' ? '权限有效时，来自 Android 的文件会自动保存到这里。'
-                : directoryStatus === 'permission-required' ? '浏览器权限已失效，需要重新授权后才能自动接收。'
-                  : directoryStatus === 'denied' ? '当前文件夹不可用，请选择其他接收文件夹。'
-                    : '首次使用需要选择一个本机文件夹。'}
-          </p>
+          {(directoryStatus === 'denied' || directoryStatus === 'permission-required') &&
+            <p className="lan-supporting">原文件夹暂时不可用，已切换到浏览器下载。</p>}
         </section>
 
         <section className="lan-section lan-send" aria-labelledby="lan-send-title">
           <div className="lan-section-heading">
             <div>
-              <p className="eyebrow">发送队列</p>
-              <h2 id="lan-send-title">选择要发送的文件</h2>
+              <h2 id="lan-send-title">{canSend ? '拖入文件发送' : '发送文件'}</h2>
             </div>
             <label className={`lan-file-command ${canSend ? '' : 'lan-file-command--disabled'}`}>
               <UploadIcon />选择文件
               <input type="file" multiple disabled={!canSend} onChange={(event: ChangeEvent<HTMLInputElement>) => {
                 const files = Array.from(event.target.files || [])
+                event.target.value = ''
                 if (files.length > 0) onSelectFiles(files)
               }} />
             </label>
           </div>
-          <p className="lan-supporting">最多 20 个文件，单个文件不超过 2 GB；文件会依次直连传输。建议手机和电脑连接同一局域网的 5 GHz Wi-Fi。</p>
+          <p className="lan-supporting">一次最多 20 个文件，单个不超过 2 GB。</p>
           {selectionError && <p className="lan-selection-error" role="alert">{selectionError}</p>}
         </section>
 
@@ -231,7 +284,7 @@ export function LanTransferPanel({
           {peerState.items.length === 0 ? (
             <div className="lan-empty">
               <TransferIcon />
-              <p>{peerState.status === 'waiting' ? '等待 Android 进入快传' : '连接后可直接发送或接收文件'}</p>
+              <p>{canSend ? '还没有传输记录' : '请在同一局域网内打开手机快传'}</p>
             </div>
           ) : (
             <div className="lan-transfer-list" aria-live="polite">
@@ -246,13 +299,14 @@ export function LanTransferPanel({
                       aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(item.progress * 100)}>
                       <span style={{ width: `${Math.round(item.progress * 100)}%` }} />
                     </div>
-                    <small>{fileStatusLabel(item.status, item.error)}</small>
+                    <small>{formatBytes(item.size)} · {item.downloadUrl ? '已校验 · 未自动下载可手动保存' : fileStatusLabel(item.status, item.error)}</small>
                   </div>
                   <div className="lan-transfer-metrics">
                     <strong>{Math.round(item.progress * 100)}%</strong>
                     <span>{formatSpeed(item.speedBytesPerSecond)}</span>
                   </div>
-                  {item.direction === 'sending' && (item.status === 'failed' || item.status === 'cancelled') ? (
+                  {item.downloadUrl ? <a className="icon-button" href={item.downloadUrl} download={item.name} title="手动保存" aria-label={`手动保存 ${item.name}`}><DownloadIcon /></a>
+                    : item.direction === 'sending' && (item.status === 'failed' || item.status === 'cancelled') ? (
                     <button className="icon-button" type="button" onClick={() => onRetry(item.id)} aria-label={`重试 ${item.name}`} title="重试">
                       <RetryIcon />
                     </button>
@@ -274,8 +328,8 @@ export function LanTransferPanel({
   )
 }
 
-function createDefaultPeer() {
-  return new LanPeer(new LanSignalingClient())
+function createDefaultPeer(standby: boolean) {
+  return new LanPeer(new LanSignalingClient(undefined, undefined, 800, { kind: 'web', standby }))
 }
 
 function defaultChooseDirectory() {
@@ -285,6 +339,7 @@ function defaultChooseDirectory() {
 }
 
 function directoryActionLabel(status: DirectoryStatus) {
+  if (status === 'ready') return '更换文件夹'
   if (status === 'permission-required') return '重新授权接收文件夹'
   if (status === 'denied') return '选择其他接收文件夹'
   return '选择接收文件夹'
@@ -312,6 +367,15 @@ function errorLabel(error?: string) {
     LAN_CONNECT_TIMEOUT: '8 秒内无法建立局域网直连',
     LAN_PEER_OFFLINE: 'Android 已离线',
     LAN_SESSION_BUSY: '另一组快传正在进行',
+    LAN_TRANSFER_BUSY: '对方正在传输其他文件',
+    LAN_TRANSFER_TIMEOUT: '传输超时，请重新连接',
+    LAN_SIGNAL_DISCONNECTED: '连接中断，正在重连',
+    LAN_NEGOTIATION_FAILED: '无法建立直连，请检查网络',
+    LAN_SEND_FAILED: '发送失败，请重试',
+    DESTINATION_SPACE_LOW: '临时空间不足，请选择接收文件夹',
+    DESTINATION_WRITE_FAILED: '保存失败，请检查空间和权限',
+    DESTINATION_TOO_SLOW: '写入积压，请选择本地文件夹后重试',
+    FILE_HASH_MISMATCH: '文件校验失败',
     DESTINATION_UNAVAILABLE: '接收位置不可用',
     HASH_MISMATCH: '文件校验失败',
     FILE_TOO_LARGE: '文件超过 2 GB',

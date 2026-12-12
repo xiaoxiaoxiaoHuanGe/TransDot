@@ -16,6 +16,8 @@ import type { DirectoryHandle, FileOffer, LanControlFrame } from './types'
 
 export const BUFFERED_AMOUNT_HIGH = HIGH_WATER_BYTES
 export const BUFFERED_AMOUNT_LOW = LOW_WATER_BYTES
+const IO_BATCH_BYTES = 1024 * 1024
+const MAX_RECEIVE_BACKLOG = 32 * IO_BATCH_BYTES
 
 export interface SignalTransport {
   subscribe(listener: (event: LanSignalEvent) => void): () => void
@@ -23,6 +25,8 @@ export interface SignalTransport {
   sendICE(candidate: LanIceCandidate): boolean
   markConnected(): boolean
   cancel(): boolean
+  reconnect?(): boolean
+  setStandby?(standby: boolean): void
   close?(): void
 }
 
@@ -36,7 +40,7 @@ export interface DataChannelLike {
   onerror: (() => void) | null
   onmessage: ((event: { data: string | ArrayBuffer }) => void) | null
   onbufferedamountlow: (() => void) | null
-  send(data: string | ArrayBuffer): void
+  send(data: string | ArrayBuffer | Uint8Array): void
   close(): void
 }
 
@@ -61,10 +65,12 @@ export type LanTransferItem = {
   transferredBytes: number
   progress: number
   speedBytesPerSecond: number
+  downloadUrl?: string
   error?: string
 }
 
 export type LanPeerState = {
+  peer?: { id: string, name: string, kind: string, temporary: boolean }
   status: 'waiting' | 'connecting' | 'connected' | 'transferring' | 'failed' | 'closed'
   items: readonly LanTransferItem[]
   currentFileId?: string
@@ -79,21 +85,31 @@ export type LanPeerDependencies = {
 }
 
 type StateListener = (state: LanPeerState) => void
-type WritableLike = {
+export type ReceiveSink = {
+  open(offer: Pick<FileOffer, 'name' | 'mime' | 'size'>): Promise<WritableLike>
+}
+export type WritableLike = {
+  name?: string
+  downloadUrl?: string
   write(data: Uint8Array): Promise<void>
   close(): Promise<void>
   abort?(): Promise<void>
 }
-type FileHandleLike = { createWritable(): Promise<WritableLike> }
-type SendRecord = LanTransferItem & { file: File, startedAt: number }
+type FileHandleLike = { createWritable(): Promise<WritableLike>, getFile?(): Promise<File> }
+type SendRecord = LanTransferItem & { file?: File, startedAt: number }
 type ReceiveRecord = {
   offer: FileOffer
   name: string
-  directory: DirectoryHandle
+  directory?: DirectoryHandle
+  batch?: Uint8Array
+  pendingWrite?: Promise<void>
+  offset: number
   writable: WritableLike
   hash: ReturnType<typeof sha256.create>
   receivedBytes: number
   startedAt: number
+  lastActivity: number
+  idleTimer?: unknown
   active: boolean
   cleanup?: Promise<void>
 }
@@ -116,7 +132,13 @@ export class LanPeer {
   private queue: SendRecord[] = []
   private current?: SendRecord
   private receiveDirectory?: DirectoryHandle
+  private receiveSink?: ReceiveSink
+  private releasePressure?: () => void
+  private sending = false
+  private offerTimer?: unknown
+  private discardIncoming = false
   private incoming?: ReceiveRecord
+  private preparing?: DataChannelLike
   private receivedNames = new Set<string>()
   private receiveChain = Promise.resolve()
   private transferGeneration = 0
@@ -144,6 +166,28 @@ export class LanPeer {
 
   setReceiveDirectory(directory?: DirectoryHandle) {
     this.receiveDirectory = directory
+    if (directory) this.receiveSink = undefined
+  }
+
+  setReceiveSink(sink?: ReceiveSink) {
+    this.receiveSink = sink
+    if (sink) this.receiveDirectory = undefined
+  }
+
+  setStandby(standby: boolean) {
+    this.signaling.setStandby?.(standby)
+  }
+
+  forgetDownload(url: string) {
+    this.setState({ ...this.state, items: this.state.items.filter(item => item.downloadUrl !== url) })
+  }
+
+  reconnect() {
+    if (this.state.status !== 'failed' && this.state.status !== 'waiting') return false
+    if (!this.signaling.reconnect?.()) return false
+    this.activeSessionId = ''
+    this.setState({ status: 'waiting', items: this.state.items })
+    return true
   }
 
   sendFiles(files: readonly File[]) {
@@ -168,6 +212,7 @@ export class LanPeer {
     item.transferredBytes = 0
     item.progress = 0
     item.speedBytesPerSecond = 0
+    if (this.state.status === 'failed') this.reconnect()
     this.publishItems()
     this.startNext()
     return true
@@ -181,7 +226,7 @@ export class LanPeer {
     }
     if (!this.current) return false
     const cancelled = this.current
-    this.transferGeneration += 1
+    this.stopSend()
     this.sendControl({ type: 'transfer_cancel', file_id: cancelled.id })
     cancelled.status = 'cancelled'
     cancelled.error = 'TRANSFER_CANCELLED'
@@ -193,7 +238,7 @@ export class LanPeer {
 
   close() {
     if (this.state.status === 'closed') return
-    this.transferGeneration += 1
+    this.stopSend()
     const incoming = this.incoming
     this.incoming = undefined
     this.clearConnection()
@@ -208,6 +253,10 @@ export class LanPeer {
       if (!event.sessionId || event.sessionId === this.activeSessionId) return
       if (this.activeSessionId) await this.terminateActiveTransfers('LAN_PEER_OFFLINE', 'waiting')
       this.activeSessionId = event.sessionId
+      const info = event.data as Partial<NonNullable<LanPeerState['peer']>> | undefined
+      this.state = { ...this.state, peer: info && typeof info.id === 'string' ? {
+        id: info.id, name: dataString(info, 'name'), kind: dataString(info, 'kind'), temporary: Boolean(info.temporary),
+      } : undefined }
       this.incomingOfferCount = 0
       await this.connect()
       return
@@ -272,8 +321,20 @@ export class LanPeer {
     }
     channel.onclose = () => { if (this.state.status !== 'closed' && this.state.status !== 'failed' && this.connection) void this.fail('LAN_PEER_OFFLINE') }
     channel.onerror = () => { void this.fail('LAN_DATA_CHANNEL_ERROR') }
-    channel.onmessage = (event) => {
-      this.receiveChain = this.receiveChain.then(() => this.receiveData(event.data)).catch(() => this.fail('LAN_PROTOCOL_ERROR'))
+    this.receiveChain = Promise.resolve()
+    this.discardIncoming = false
+    let backlog = 0
+    channel.onmessage = ({ data }) => {
+      const bytes = typeof data === 'string' ? data.length * 2 : data.byteLength
+      backlog += bytes
+      if (bytes > LAN_CHUNK_BYTES || backlog > MAX_RECEIVE_BACKLOG) {
+        void this.fail(backlog > MAX_RECEIVE_BACKLOG ? 'DESTINATION_TOO_SLOW' : 'LAN_PROTOCOL_ERROR')
+        return
+      }
+      this.receiveChain = this.receiveChain.then(async () => {
+        backlog -= bytes
+        if (channel === this.channel) await this.receiveData(data)
+      }).catch(() => { if (channel === this.channel) return this.fail('LAN_PROTOCOL_ERROR') })
     }
     connection.onconnectionstatechange = () => {
       if (connection === this.connection && (connection.connectionState === 'failed' || connection.connectionState === 'disconnected')) {
@@ -303,7 +364,7 @@ export class LanPeer {
   }
 
   private startNext() {
-    if (this.current || this.incoming || this.channel?.readyState !== 'open') return
+    if (this.current || this.incoming || this.preparing || this.channel?.readyState !== 'open') return
     const next = this.queue.find((item) => item.status === 'queued')
     if (!next) {
       if (this.state.status === 'transferring') {
@@ -315,35 +376,56 @@ export class LanPeer {
     next.status = 'transferring'
     next.startedAt = this.dependencies.now()
     this.current = next
+    this.watchResponse(next)
     this.publishItems()
     this.sendControl({
       type: 'file_offer', file_id: next.id, name: next.name,
-      mime: next.file.type || 'application/octet-stream', size: next.size,
+      mime: next.file?.type || 'application/octet-stream', size: next.size,
     })
   }
 
   private async sendCurrent(record: SendRecord) {
-    const generation = ++this.transferGeneration
+    const generation = this.transferGeneration
     const channel = this.channel
-    if (!channel || channel.readyState !== 'open') return
+    const file = record.file
+    if (!channel || channel.readyState !== 'open' || !file) return
     this.lastProgressAt = -Infinity
     const hash = sha256.create()
-    for (let offset = 0; offset < record.file.size; offset += LAN_CHUNK_BYTES) {
+    // A cancelled send may never await the prefetched read. Observe failures
+    // immediately and surface them only if this generation is still active.
+    const read = async (offset: number) => {
+      try {
+        return new Uint8Array(await file.slice(offset, offset + IO_BATCH_BYTES).arrayBuffer())
+      } catch {
+        return null
+      }
+    }
+    let next = record.size ? read(0) : undefined
+    for (let offset = 0; offset < record.size; offset += IO_BATCH_BYTES) {
       if (!this.isActiveSend(record, generation, channel)) return
-      await this.waitForWritableChannel(channel)
+      const block = await next
       if (!this.isActiveSend(record, generation, channel)) return
-      const chunk = new Uint8Array(await record.file.slice(offset, Math.min(record.file.size, offset + LAN_CHUNK_BYTES)).arrayBuffer())
-      if (!this.isActiveSend(record, generation, channel)) return
-      hash.update(chunk)
-      channel.send(toArrayBuffer(chunk))
-      record.transferredBytes += chunk.byteLength
-      record.progress = record.size === 0 ? 1 : record.transferredBytes / record.size
-      record.speedBytesPerSecond = transferSpeed(record.transferredBytes, record.startedAt, this.dependencies.now())
-      if (this.progressDue()) this.publishItems()
+      if (!block || block.length !== Math.min(IO_BATCH_BYTES, record.size - offset)) throw new Error('LAN_SEND_FAILED')
+      const following = offset + IO_BATCH_BYTES
+      next = following < record.size ? read(following) : undefined
+      hash.update(block)
+      for (let i = 0; i < block.length; i += LAN_CHUNK_BYTES) {
+        if (channel.bufferedAmount >= BUFFERED_AMOUNT_HIGH) await this.waitForWritableChannel(channel)
+        if (!this.isActiveSend(record, generation, channel)) return
+        const chunk = block.subarray(i, i + LAN_CHUNK_BYTES)
+        channel.send(chunk)
+        record.transferredBytes += chunk.byteLength
+        record.progress = record.transferredBytes / record.size
+        if (this.progressDue()) {
+          record.speedBytesPerSecond = transferSpeed(record.transferredBytes, record.startedAt, this.dependencies.now())
+          this.publishItems()
+        }
+      }
     }
     if (!this.isActiveSend(record, generation, channel)) return
     record.progress = record.size === 0 ? 1 : record.progress
     channel.send(encodeControl({ type: 'file_complete', file_id: record.id, sha256: bytesToHex(hash.digest()) }))
+    this.watchResponse(record)
     this.publishItems()
   }
 
@@ -352,41 +434,66 @@ export class LanPeer {
       && this.channel === channel && channel.readyState === 'open'
   }
 
+  private watchResponse(record: SendRecord) {
+    this.clearResponseTimeout()
+    this.offerTimer = this.dependencies.setTimeout(() => {
+      if (this.current === record) void this.fail('LAN_TRANSFER_TIMEOUT')
+    }, 60_000)
+  }
+
+  private clearResponseTimeout() {
+    if (this.offerTimer !== undefined) this.dependencies.clearTimeout(this.offerTimer)
+    this.offerTimer = undefined
+  }
+
+  private stopSend() {
+    this.transferGeneration++
+    this.sending = false
+    this.clearResponseTimeout()
+    this.releasePressure?.()
+  }
+
   private waitForWritableChannel(channel: DataChannelLike) {
-    if (channel.readyState !== 'open') return Promise.reject(new Error('LAN_PEER_OFFLINE'))
-    if (channel.bufferedAmount < BUFFERED_AMOUNT_HIGH) return Promise.resolve()
-    channel.bufferedAmountLowThreshold = BUFFERED_AMOUNT_LOW
-    return new Promise<void>((resolve, reject) => {
-      const previousLow = channel.onbufferedamountlow
-      const previousClose = channel.onclose
-      channel.onbufferedamountlow = () => {
-        channel.onbufferedamountlow = previousLow
-        channel.onclose = previousClose
-        previousLow?.()
+    return new Promise<void>((resolve) => {
+      const timer = this.dependencies.setTimeout(() => { void this.fail('LAN_TRANSFER_TIMEOUT') }, 60_000)
+      this.releasePressure = channel.onbufferedamountlow = () => {
+        this.dependencies.clearTimeout(timer)
+        channel.onbufferedamountlow = null
+        this.releasePressure = undefined
         resolve()
       }
-      channel.onclose = () => {
-        channel.onbufferedamountlow = previousLow
-        channel.onclose = previousClose
-        previousClose?.()
-        reject(new Error('LAN_PEER_OFFLINE'))
-      }
+      if (channel.bufferedAmount <= BUFFERED_AMOUNT_LOW) this.releasePressure()
     })
   }
 
   private async receiveData(data: string | ArrayBuffer) {
     if (typeof data !== 'string') {
+      if (this.discardIncoming) return
       await this.receiveChunk(new Uint8Array(data))
       return
     }
     const frame = parseControl(data)
     const current = this.current
     if (frame.type === 'file_accept' && current && current.id === frame.file_id) {
-      await this.sendCurrent(current)
+      if (this.sending) return
+      this.sending = true
+      this.clearResponseTimeout()
+      const generation = ++this.transferGeneration
+      void this.sendCurrent(current).catch(() => {
+        if (this.transferGeneration === generation) void this.fail('LAN_SEND_FAILED')
+      })
+      return
+    }
+    if (frame.type === 'transfer_cancel' && current && current.id === frame.file_id) {
+      this.failCurrent('TRANSFER_CANCELLED')
       return
     }
     if (frame.type === 'file_verified' && current && current.id === frame.file_id) {
+      if (current.transferredBytes !== current.size || !this.sending) throw new Error('LAN_PROTOCOL_ERROR')
+      this.stopSend()
+      current.speedBytesPerSecond = transferSpeed(current.size, current.startedAt, this.dependencies.now())
       current.status = 'completed'
+      delete current.file
       current.progress = 1
       current.transferredBytes = current.size
       this.current = undefined
@@ -399,6 +506,7 @@ export class LanPeer {
       return
     }
     if (frame.type === 'file_offer') {
+      this.discardIncoming = false
       if (this.incomingOfferCount >= MAX_LAN_FILES) {
         this.sendControl({ type: 'file_reject', file_id: frame.file_id, code: 'TOO_MANY_FILES' })
         return
@@ -412,6 +520,7 @@ export class LanPeer {
       return
     }
     if (frame.type === 'file_complete') {
+      if (this.discardIncoming) return
       await this.completeIncoming(frame.file_id, frame.sha256)
       return
     }
@@ -422,56 +531,117 @@ export class LanPeer {
 
   private async acceptIncoming(offer: FileOffer) {
     const directory = this.receiveDirectory
+    const sink = this.receiveSink
     const channel = this.channel
-    if (!directory?.getFileHandle || !channel || channel.readyState !== 'open' || this.current || this.incoming) {
-      this.sendControl({ type: 'file_reject', file_id: offer.file_id, code: 'DESTINATION_UNAVAILABLE' })
+    if ((!directory?.getFileHandle && !sink) || !channel || channel.readyState !== 'open' || this.current || this.incoming) {
+      this.sendControl({ type: 'file_reject', file_id: offer.file_id, code: this.current || this.incoming ? 'LAN_TRANSFER_BUSY' : 'DESTINATION_UNAVAILABLE' })
       return
     }
+    this.preparing = channel
+    let name = sanitizeFilename(offer.name)
+    let created = false
     try {
-      const name = await availableName(directory, sanitizeFilename(offer.name), this.receivedNames)
-      if (!this.isActiveReceiveSetup(channel, directory)) return
-      const handle = await directory.getFileHandle(name, { create: true }) as FileHandleLike
-      if (!this.isActiveReceiveSetup(channel, directory)) {
-        try { await directory.removeEntry?.(name) } catch { /* Best-effort partial cleanup. */ }
-        return
+      let writable: WritableLike
+      if (sink) {
+        writable = await sink.open({ name, size: offer.size, mime: offer.mime })
+        name = writable.name || name
+      } else if (directory?.getFileHandle) {
+        name = await availableName(directory, name, this.receivedNames)
+        if (channel !== this.channel) return
+        const handle = await directory.getFileHandle(name, { create: true }) as FileHandleLike
+        if (handle.getFile && (await handle.getFile()).size !== 0) throw new Error('DESTINATION_UNAVAILABLE')
+        created = true
+        if (channel !== this.channel) { await directory.removeEntry?.(name); return }
+        writable = await handle.createWritable()
+      } else {
+        throw new Error('DESTINATION_UNAVAILABLE')
       }
-      const writable = await handle.createWritable()
       const incoming: ReceiveRecord = {
         offer, name, directory, writable, hash: sha256.create(),
-        receivedBytes: 0, startedAt: this.dependencies.now(), active: true,
+        receivedBytes: 0, offset: 0, startedAt: this.dependencies.now(), lastActivity: this.dependencies.now(), active: true,
       }
-      if (!this.isActiveReceiveSetup(channel, directory)) {
+      if (channel !== this.channel || channel.readyState !== 'open') {
         await this.cleanupIncomingRecord(incoming)
         return
       }
-      this.receivedNames.add(name)
+      if (directory) this.receivedNames.add(name)
       this.incoming = incoming
+      this.watchIncoming(incoming)
       this.lastProgressAt = -Infinity
       this.setState({
         ...this.state,
         status: 'transferring',
         currentFileId: offer.file_id,
-        items: [...this.state.items, transferItem(offer.file_id, name, offer.size, 'receiving')],
+        items: [...this.state.items.filter(item => item.id !== offer.file_id), transferItem(offer.file_id, name, offer.size, 'receiving')],
       })
       this.sendControl({ type: 'file_accept', file_id: offer.file_id })
-    } catch {
-      if (this.isActiveReceiveSetup(channel, directory)) {
-        channel.send(encodeControl({ type: 'file_reject', file_id: offer.file_id, code: 'DESTINATION_UNAVAILABLE' }))
+    } catch (error) {
+      if (created && !this.incoming) await directory?.removeEntry?.(name).catch(() => {})
+      if (channel === this.channel && channel.readyState === 'open') {
+        if (this.incoming) { await this.fail('LAN_PEER_OFFLINE'); return }
+        const code = error instanceof Error && error.message === 'DESTINATION_SPACE_LOW' ? error.message : 'DESTINATION_UNAVAILABLE'
+        this.setState({ ...this.state, items: [...this.state.items.filter(item => item.id !== offer.file_id),
+          { ...transferItem(offer.file_id, name, offer.size, 'receiving'), status: 'failed', error: code }] })
+        channel.send(encodeControl({ type: 'file_reject', file_id: offer.file_id, code }))
+      }
+    } finally {
+      if (this.preparing === channel) {
+        this.preparing = undefined
+        this.startNext()
       }
     }
   }
 
-  private isActiveReceiveSetup(channel: DataChannelLike, directory: DirectoryHandle) {
-    return this.channel === channel && channel.readyState === 'open' && this.receiveDirectory === directory
+  private watchIncoming(incoming: ReceiveRecord) {
+    const check = () => {
+      if (this.incoming !== incoming) return
+      const remaining = 60_000 - (this.dependencies.now() - incoming.lastActivity)
+      if (remaining <= 0) void this.cancelIncoming('LAN_TRANSFER_TIMEOUT', true)
+      else incoming.idleTimer = this.dependencies.setTimeout(check, remaining)
+    }
+    incoming.idleTimer = this.dependencies.setTimeout(check, 60_000)
+  }
+
+  private async flushBatch(incoming: ReceiveRecord) {
+    if (!incoming.batch || !incoming.offset) return
+    // At most one write can own a buffer while the next one is being filled.
+    // This also serializes native file offsets and the final partial write.
+    if (incoming.pendingWrite) await incoming.pendingWrite
+    if (!incoming.active || this.incoming !== incoming) return
+    const pending = incoming.batch.subarray(0, incoming.offset)
+    incoming.batch = undefined
+    incoming.offset = 0
+    incoming.pendingWrite = incoming.writable.write(pending).catch(async () => {
+      if (incoming.active && this.incoming === incoming) await this.cancelIncoming('DESTINATION_WRITE_FAILED', true)
+    })
   }
 
   private async receiveChunk(chunk: Uint8Array) {
     const incoming = this.incoming
     if (!incoming || incoming.receivedBytes + chunk.byteLength > incoming.offer.size) throw new Error('LAN_PROTOCOL_ERROR')
-    await incoming.writable.write(chunk)
+    try {
+      if (incoming.offer.size <= LAN_CHUNK_BYTES) {
+        await incoming.writable.write(chunk)
+      } else {
+        let index = 0
+        while (index < chunk.length) {
+          const batch = incoming.batch ??= new Uint8Array(IO_BATCH_BYTES)
+          const count = Math.min(batch.length - incoming.offset, chunk.length - index)
+          batch.set(chunk.subarray(index, index + count), incoming.offset)
+          incoming.offset += count
+          index += count
+          if (incoming.offset === batch.length) await this.flushBatch(incoming)
+          if (!incoming.active) return
+        }
+      }
+    } catch {
+      if (incoming.active) await this.cancelIncoming('DESTINATION_WRITE_FAILED', true)
+      return
+    }
     if (!incoming.active || this.incoming !== incoming) return
     incoming.hash.update(chunk)
     incoming.receivedBytes += chunk.byteLength
+    incoming.lastActivity = this.dependencies.now()
     this.updateIncoming(incoming)
   }
 
@@ -483,9 +653,20 @@ export class LanPeer {
       await this.cancelIncoming(actualHash !== expectedHash ? 'HASH_MISMATCH' : 'SIZE_MISMATCH', true)
       return
     }
-    await incoming.writable.close()
+    try {
+      await this.flushBatch(incoming)
+      if (incoming.pendingWrite) await incoming.pendingWrite
+      if (!incoming.active) return
+      await incoming.writable.close()
+    } catch {
+      if (incoming.active) await this.cancelIncoming('DESTINATION_WRITE_FAILED', true)
+      return
+    }
     if (!incoming.active || this.incoming !== incoming) return
-    this.patchItem(fileId, { status: 'completed', progress: 1, transferredBytes: incoming.offer.size })
+    this.dependencies.clearTimeout(incoming.idleTimer)
+    this.patchItem(fileId, { status: 'completed', progress: 1, name: incoming.writable.name || incoming.name, transferredBytes: incoming.offer.size,
+      speedBytesPerSecond: transferSpeed(incoming.offer.size, incoming.startedAt, this.dependencies.now()),
+      downloadUrl: incoming.writable.downloadUrl })
     this.incoming = undefined
     this.sendControl({ type: 'file_verified', file_id: fileId })
     this.setState({ ...this.state, status: 'connected', currentFileId: undefined })
@@ -503,8 +684,12 @@ export class LanPeer {
     const incoming = this.incoming
     if (!incoming) return
     this.incoming = undefined
+    this.discardIncoming = true
     this.patchItem(incoming.offer.file_id, { status: code === 'TRANSFER_CANCELLED' ? 'cancelled' : 'failed', error: code })
-    if (notifyFailure) this.sendControl({ type: 'file_failed', file_id: incoming.offer.file_id, code })
+    if (notifyFailure) {
+      try { this.sendControl({ type: 'file_failed', file_id: incoming.offer.file_id, code }) }
+      catch { /* The channel can close while the filesystem operation is pending. */ }
+    }
     this.setState({ ...this.state, status: 'connected', currentFileId: undefined })
     await this.cleanupIncomingRecord(incoming)
     this.startNext()
@@ -522,8 +707,8 @@ export class LanPeer {
 
   private failCurrent(code: string) {
     if (!this.current) return
-    this.transferGeneration += 1
-    this.current.status = 'failed'
+    this.stopSend()
+    this.current.status = code === 'TRANSFER_CANCELLED' ? 'cancelled' : 'failed'
     this.current.error = code
     this.current = undefined
     this.publishItems()
@@ -567,7 +752,7 @@ export class LanPeer {
   }
 
   private async terminateActiveTransfers(error: string, status: 'waiting' | 'failed') {
-    this.transferGeneration += 1
+    this.stopSend()
     if (this.current) {
       this.current.status = 'failed'
       this.current.error = error
@@ -589,11 +774,12 @@ export class LanPeer {
   }
 
   private cleanupIncomingRecord(incoming: ReceiveRecord) {
+    this.dependencies.clearTimeout(incoming.idleTimer)
     incoming.active = false
     if (!incoming.cleanup) {
       incoming.cleanup = (async () => {
         try { await incoming.writable.abort?.() } catch { /* Best-effort partial cleanup. */ }
-        try { await incoming.directory.removeEntry?.(incoming.name) } catch { /* Best-effort partial cleanup. */ }
+        try { await incoming.directory?.removeEntry?.(incoming.name) } catch { /* Best-effort partial cleanup. */ }
       })()
     }
     return incoming.cleanup
@@ -606,9 +792,11 @@ export class LanPeer {
 
   private clearConnection() {
     this.clearConnectTimeout()
+    this.receiveChain = Promise.resolve()
     const channel = this.channel
     const connection = this.connection
     this.channel = undefined
+    this.preparing = undefined
     this.connection = undefined
     this.remoteDescriptionSet = false
     this.pendingRemoteIce = []
@@ -648,10 +836,6 @@ function signalIceCandidate(data: unknown): LanIceCandidate | undefined {
   return { candidate: value.candidate, sdpMid: value.sdpMid!, sdpMLineIndex: value.sdpMLineIndex! }
 }
 
-function toArrayBuffer(chunk: Uint8Array) {
-  return chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength) as ArrayBuffer
-}
-
 function transferSpeed(bytes: number, startedAt: number, now: number) {
   const elapsedMs = Math.max(1, now - startedAt)
   return Math.round(bytes * 1_000 / elapsedMs)
@@ -670,8 +854,12 @@ async function availableName(directory: DirectoryHandle, requested: string, rese
         await directory.getFileHandle(candidate)
         existing.add(candidate)
         candidate = uniqueFilename(requested, existing)
-      } catch {
-        return candidate
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'NotFoundError') return candidate
+        if (error instanceof DOMException && error.name === 'TypeMismatchError') {
+          existing.add(candidate)
+          candidate = uniqueFilename(requested, existing)
+        } else throw error
       }
     }
   }

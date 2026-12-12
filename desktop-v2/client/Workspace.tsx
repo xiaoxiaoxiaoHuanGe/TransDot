@@ -67,6 +67,7 @@ export function Workspace({
   const [finding, setFinding] = useState(false)
   const [overlay, setOverlay] = useState<Overlay>()
   const [lan, setLan] = useState(false)
+  const [lanReceived, setLanReceived] = useState(0)
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [drag, setDrag] = useState(false)
@@ -74,6 +75,10 @@ export function Workspace({
   const temporary = session.authorization_mode === 'temporary'
   const quick = panel.quick
   const shownLan = lan && !quick
+  const standby = session.authorization_mode === 'trusted' && inbox.lanDiscovery
+  useEffect(() => {
+    if (shownLan) setLanReceived(0)
+  }, [shownLan])
   const query = !quick && finding ? inbox.search.trim() : ''
   const busyOverlay = !!overlay || !!uploads.duplicates
   const rows = useMemo(() => {
@@ -338,6 +343,11 @@ export function Workspace({
           dismiss={() => act('hide')}
           browse={() => focusRecord(0)}
         />
+        {!quick && lanReceived > 0 && (
+          <button className="lan-receipt link" onClick={() => setLan(true)}>
+            <Download />快传已接收 {lanReceived} 个文件
+          </button>
+        )}
         {(uploads.preparing > 0 || uploads.tasks.length > 0) && (
           <section className="upload-queue" aria-label="发送进度">
             {uploads.preparing > 0 && <span>正在准备文件…</span>}
@@ -529,9 +539,10 @@ export function Workspace({
           </footer>
         )}
       </div>
-      {lan && (
-        <div className="lan-host" hidden={quick}>
-          <Lan onBack={() => setLan(false)} />
+      {(lan || standby) && (
+        <div className="lan-host" hidden={!shownLan}>
+          <Lan active={lan} background={standby} onBack={() => setLan(false)}
+            onReceived={(count) => { if (!shownLan) setLanReceived(n => n + count) }} />
         </div>
       )}
       {drag && (

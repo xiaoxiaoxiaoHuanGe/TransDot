@@ -4,6 +4,9 @@ import android.content.Context
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,10 +30,18 @@ class AndroidLanPeerFactory(context: Context) : LanPeerFactory {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         }
         val native = requireNotNull(factory.createPeerConnection(configuration, object : PeerConnection.Observer {
+            private var disconnect: Job? = null
             override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
-                if (state == PeerConnection.IceConnectionState.FAILED || state == PeerConnection.IceConnectionState.DISCONNECTED) {
-                    callbackScope.launch { observer.onFailed("LAN_PEER_OFFLINE") }
+                callbackScope.launch {
+                    disconnect?.cancel()
+                    if (state == PeerConnection.IceConnectionState.FAILED) observer.onFailed("LAN_PEER_OFFLINE")
+                    if (state == PeerConnection.IceConnectionState.DISCONNECTED) {
+                        disconnect = callbackScope.launch {
+                            delay(2_500)
+                            observer.onFailed("LAN_PEER_OFFLINE")
+                        }
+                    }
                 }
             }
             override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
@@ -135,8 +146,15 @@ private class WebRtcDataChannel(
 
     override fun setObserver(observer: LanDataChannelObserver) {
         native.registerObserver(object : DataChannel.Observer {
+            private val pendingCallbacks = AtomicInteger()
+            private val overloaded = AtomicBoolean()
+            private val checkingBuffer = AtomicBoolean()
+
             override fun onBufferedAmountChange(previousAmount: Long) {
-                callbackScope.launch { if (!closed.get()) observer.onBufferedAmountChange(previousAmount) }
+                if (checkingBuffer.compareAndSet(false, true)) callbackScope.launch {
+                    checkingBuffer.set(false)
+                    if (!closed.get()) observer.onBufferedAmountChange(previousAmount)
+                }
             }
             override fun onStateChange() {
                 // Capture while the native callback owns a live channel. Deferred work must
@@ -152,11 +170,18 @@ private class WebRtcDataChannel(
                 }
             }
             override fun onMessage(buffer: DataChannel.Buffer) {
+                if (closed.get() || overloaded.get()) return
+                // Native memory expires on return. Bound allocations before queuing callbacks.
+                if (buffer.data.remaining() > LAN_CHUNK_BYTES || pendingCallbacks.incrementAndGet() > 128) {
+                    if (overloaded.compareAndSet(false, true)) callbackScope.launch { observer.onOverflow() }
+                    return
+                }
                 val data = buffer.data.duplicate()
                 val bytes = ByteArray(data.remaining())
                 data.get(bytes)
                 val binary = buffer.binary
                 callbackScope.launch {
+                    pendingCallbacks.decrementAndGet()
                     if (closed.get()) return@launch
                     if (binary) observer.onBinary(bytes)
                     else observer.onText(String(bytes, StandardCharsets.UTF_8))

@@ -25,6 +25,53 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class LanTransferViewModelTest {
     @Test
+    fun queuedCancelOnlyRemovesItsOwnFileAndDelayedPickerCannotSendToNewSession() = runTest {
+        val peer = FakeTransferPeer().apply { state.value = LanPeerState.Connected; sessionId = "new" }
+        val files = FakeFileAccess().apply {
+            add("first", "first.bin", byteArrayOf(1))
+            add("second", "second.bin", byteArrayOf(2))
+        }
+        val model = model(peer, files, FakeForegroundController())
+        model.enqueue(listOf("first"), "old"); advanceUntilIdle()
+        assertTrue(peer.controls.isEmpty())
+        assertEquals("LAN_PEER_CHANGED", model.uiState.value.error)
+        model.enqueue(listOf("first", "second"), "new"); advanceUntilIdle()
+        val first = model.uiState.value.items.first()
+        model.cancel(model.uiState.value.items.last().id); advanceUntilIdle()
+        assertEquals(first.id, peer.active)
+        assertEquals(LanTransferStatus.Cancelled, model.uiState.value.items.last().status)
+        assertEquals(1, peer.controls.size)
+    }
+
+    @Test
+    fun disconnectDoesNotForwardQueuedFilesToNextComputer() = runTest {
+        val peer = FakeTransferPeer().apply { state.value = LanPeerState.Connected }
+        val files = FakeFileAccess().apply {
+            add("first", "first.bin", byteArrayOf(1))
+            add("second", "second.bin", byteArrayOf(2))
+        }
+        val model = model(peer, files, FakeForegroundController())
+        model.enqueue(listOf("first", "second")); advanceUntilIdle()
+        peer.state.value = LanPeerState.Waiting; advanceUntilIdle()
+        peer.state.value = LanPeerState.Connected; advanceUntilIdle()
+        assertEquals(1, peer.controls.count { it is LanControlFrame.FileOffer })
+        assertTrue(model.uiState.value.items.all { it.status == LanTransferStatus.Failed })
+    }
+
+    @Test
+    fun reusesFullBuffersWithoutCorruptingTheTail() = runTest {
+        val peer = FakeTransferPeer().apply { state.value = LanPeerState.Connected }
+        val source = ByteArray(LAN_CHUNK_BYTES * 4 + 13) { (it / LAN_CHUNK_BYTES).toByte() }
+        val files = FakeFileAccess().apply { add("data", "large.bin", source) }
+        val model = model(peer, files, FakeForegroundController())
+        model.enqueue(listOf("data")); advanceUntilIdle()
+        peer.emit(LanControlFrame.FileAccept(model.uiState.value.items.single().id)); advanceUntilIdle()
+        assertEquals(listOf(65536,65536,65536,65536,13), peer.binary.map { it.size })
+        assertTrue(peer.binary.fold(ByteArray(0)) { a, b -> a + b }.contentEquals(source))
+        assertEquals(1, peer.fullBuffers.size)
+    }
+
+    @Test
     fun reflectsWaitingConnectingAndConnectedWithoutCloudFallback() = runTest {
         val peer = FakeTransferPeer()
         val foreground = FakeForegroundController()
@@ -274,11 +321,13 @@ class LanTransferViewModelTest {
 }
 
 private class FakeTransferPeer : LanTransferPeer {
+    override var sessionId: String? = null
     override val state = MutableStateFlow<LanPeerState>(LanPeerState.Waiting)
     private val mutableMessages = MutableSharedFlow<LanChannelMessage>(extraBufferCapacity = 32)
     override val messages: Flow<LanChannelMessage> = mutableMessages
     val controls = mutableListOf<LanControlFrame>()
     val binary = mutableListOf<ByteArray>()
+    val fullBuffers = mutableSetOf<ByteArray>()
     val events = mutableListOf<String>()
     var binaryGate: CompletableDeferred<Unit>? = null
     var rejectedControl: LanControlFrame? = null
@@ -297,6 +346,7 @@ private class FakeTransferPeer : LanTransferPeer {
     override suspend fun sendBinary(bytes: ByteArray): Boolean {
         binaryGate?.await()
         events += "binary"
+        if (bytes.size == LAN_CHUNK_BYTES) fullBuffers.add(bytes)
         return binary.add(bytes.copyOf())
     }
     override fun reconnect(): Boolean { state.value = LanPeerState.Waiting; return true }

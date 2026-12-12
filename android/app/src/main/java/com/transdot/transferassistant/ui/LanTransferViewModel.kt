@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
 enum class LanConnectionStatus { Waiting, Connecting, Connected, Failed, Closed }
 enum class LanTransferDirection { Sending, Receiving }
@@ -46,6 +47,7 @@ data class LanTransferItem(
     val transferredBytes: Long = 0,
     val speedBytesPerSecond: Long = 0,
     val error: String? = null,
+    val targetSession: String? = null,
 ) {
     val progress: Float get() = if (size == 0L && status == LanTransferStatus.Completed) 1f
         else if (size <= 0L) 0f else (transferredBytes.toDouble() / size).coerceIn(0.0, 1.0).toFloat()
@@ -65,12 +67,14 @@ interface LanTransferDestination {
 }
 
 interface LanTransferFiles {
+    fun endBatch() {}
     fun inspect(sourceId: String): LanFileMetadata
     fun openSource(sourceId: String): InputStream
     fun openDestination(name: String, mime: String, size: Long): LanTransferDestination
 }
 
 class StoredLanTransferFiles(private val store: LanFileStore) : LanTransferFiles {
+    override fun endBatch() = store.endBatch()
     override fun inspect(sourceId: String) = store.inspect(sourceId)
     override fun openSource(sourceId: String) = store.openSource(sourceId).input
     override fun openDestination(name: String, mime: String, size: Long): LanTransferDestination {
@@ -116,8 +120,9 @@ class LanTransferViewModel(
         peer.start()
     }
 
-    fun enqueue(sourceIds: List<String>) {
+    fun enqueue(sourceIds: List<String>, session: String? = peer.sessionId) {
         scope.launch {
+            if (session != peer.sessionId || peer.state.value != LanPeerState.Connected) return@launch setError("LAN_PEER_CHANGED")
             val pendingCount = mutableUiState.value.items.count { it.status == LanTransferStatus.Queued || it.status == LanTransferStatus.Transferring }
             if (sourceIds.isEmpty()) return@launch
             if (pendingCount + sourceIds.size > MAX_LAN_FILES) return@launch setError("TOO_MANY_FILES")
@@ -126,6 +131,7 @@ class LanTransferViewModel(
                     val metadata = files.inspect(sourceId)
                     LanTransferItem(
                         id = newId(), sourceId = sourceId, name = metadata.name, mime = metadata.mime,
+                        targetSession = session,
                         size = metadata.size, direction = LanTransferDirection.Sending, status = LanTransferStatus.Queued,
                     )
                 }
@@ -136,15 +142,28 @@ class LanTransferViewModel(
         }
     }
 
-    fun retry(fileId: String) {
+    fun retry(fileId: String, session: String? = peer.sessionId) {
         scope.launch {
+            if (session != peer.sessionId || peer.state.value != LanPeerState.Connected) return@launch setError("LAN_PEER_CHANGED")
             val item = mutableUiState.value.items.firstOrNull { it.id == fileId } ?: return@launch
             if (item.direction != LanTransferDirection.Sending || item.status !in setOf(LanTransferStatus.Failed, LanTransferStatus.Cancelled)) return@launch
             val activeCount = mutableUiState.value.items.count { it.status == LanTransferStatus.Queued || it.status == LanTransferStatus.Transferring }
             if (activeCount >= MAX_LAN_FILES) return@launch setError("TOO_MANY_FILES")
             outgoingBatchOpen = true
-            replaceItem(item.copy(status = LanTransferStatus.Queued, transferredBytes = 0, speedBytesPerSecond = 0, error = null))
+            replaceItem(item.copy(status = LanTransferStatus.Queued, transferredBytes = 0, speedBytesPerSecond = 0, error = null, targetSession = session))
+            update { it.copy(error = null) }
             startNext()
+        }
+    }
+
+    fun cancel(fileId: String) {
+        scope.launch {
+            if (active?.item?.id == fileId) {
+                cancelActive("TRANSFER_CANCELLED", notifyPeer = true, cancelled = true)
+            } else {
+                val item = mutableUiState.value.items.firstOrNull { it.id == fileId && it.status == LanTransferStatus.Queued }
+                if (item != null) replaceItem(item.copy(status = LanTransferStatus.Cancelled))
+            }
         }
     }
 
@@ -161,7 +180,7 @@ class LanTransferViewModel(
 
     fun clearError() = update { it.copy(error = null) }
 
-    private fun onPeerState(state: LanPeerState) {
+    private suspend fun onPeerState(state: LanPeerState) {
         val connection = when (state) {
             LanPeerState.Idle, LanPeerState.Waiting -> LanConnectionStatus.Waiting
             LanPeerState.Connecting -> LanConnectionStatus.Connecting
@@ -170,10 +189,21 @@ class LanTransferViewModel(
             LanPeerState.Closed -> LanConnectionStatus.Closed
         }
         update { it.copy(connection = connection, error = (state as? LanPeerState.Failed)?.code ?: it.error) }
-        if (state == LanPeerState.Connected) startNext()
-        if (state is LanPeerState.Failed || state == LanPeerState.Waiting && active != null) {
-            scope.launch { cancelActive((state as? LanPeerState.Failed)?.code ?: "LAN_PEER_OFFLINE", notifyPeer = false, cancelled = false) }
+        if (state == LanPeerState.Connected) {
+            startNext()
+        } else {
+            files.endBatch()
+            incomingOfferCount = 0
+            outgoingBatchOpen = false
+            failPending()
+            cancelActive((state as? LanPeerState.Failed)?.code ?: "LAN_PEER_OFFLINE", notifyPeer = false, cancelled = false)
         }
+    }
+
+    private fun failPending() = update { state ->
+        state.copy(items = state.items.map {
+            if (it.status == LanTransferStatus.Queued) it.copy(status = LanTransferStatus.Failed, error = "LAN_PEER_CHANGED") else it
+        })
     }
 
     private suspend fun onPeerMessage(message: LanChannelMessage) {
@@ -207,7 +237,10 @@ class LanTransferViewModel(
             is LanControlFrame.TransferCancel -> if (active?.item?.id == frame.fileId) {
                 cancelActive("TRANSFER_CANCELLED", notifyPeer = false, cancelled = true)
             }
-            LanControlFrame.QueueComplete -> incomingOfferCount = 0
+            LanControlFrame.QueueComplete -> {
+                incomingOfferCount = 0
+                files.endBatch()
+            }
         }
     }
 
@@ -221,7 +254,11 @@ class LanTransferViewModel(
             }
             return
         }
-        if (!peer.beginFile(next.id)) return
+        if (!peer.beginSending(next.id, next.targetSession)) {
+            failPending()
+            setError("LAN_PEER_CHANGED")
+            return
+        }
         val transferring = next.copy(status = LanTransferStatus.Transferring)
         lastProgressAt = Long.MIN_VALUE
         active = ActiveTransfer.Outgoing(transferring, now())
@@ -250,14 +287,15 @@ class LanTransferViewModel(
         val destination = runCatching { files.openDestination(safeName, offer.mime, offer.size) }.getOrElse {
             runCatching { peer.finishFile(offer.fileId) }
             val failed = item.copy(status = LanTransferStatus.Failed, error = "DESTINATION_UNAVAILABLE")
-            update { state -> state.copy(items = state.items + failed, error = "DESTINATION_UNAVAILABLE") }
+            update { state -> state.copy(items = state.items.filterNot { it.id == item.id } + failed, error = "DESTINATION_UNAVAILABLE") }
             peer.sendControl(LanControlFrame.FileReject(offer.fileId, "DESTINATION_UNAVAILABLE"))
             return
         }
         lastProgressAt = Long.MIN_VALUE
         active = ActiveTransfer.Incoming(item, now(), destination)
-        update { it.copy(items = it.items + item, currentFileId = item.id, error = null) }
+        update { it.copy(items = it.items.filterNot { old -> old.id == item.id } + item, currentFileId = item.id, error = null) }
         if (!startForeground(item)) {
+            peer.sendControl(LanControlFrame.FileReject(item.id, "FOREGROUND_SERVICE_UNAVAILABLE"))
             scope.launch { cancelActive("FOREGROUND_SERVICE_UNAVAILABLE", notifyPeer = false, cancelled = false) }
             return
         }
@@ -272,25 +310,28 @@ class LanTransferViewModel(
             files.openSource(requireNotNull(current.item.sourceId)).use { input ->
                 current.input = input
                 val buffer = ByteArray(LAN_CHUNK_BYTES)
+                var chunks = 0
+                var total = 0L
                 while (true) {
                     if (active !== current) return
                     val count = input.read(buffer)
                     if (count < 0) break
                     if (active !== current) return
-                    val chunk = if (count == buffer.size) buffer.copyOf() else buffer.copyOf(count)
-                    val sent = sendMutex.withLock { active === current && peer.sendBinary(chunk) }
+                    total += count
+                    if (total > current.item.size) throw IllegalStateException("SOURCE_CHANGED")
+                    // WebRTC consumes the payload inside send(), so full frames can reuse the read buffer.
+                    val chunk = if (count == buffer.size) buffer else buffer.copyOf(count)
+                    val sent = sendMutex.withLock { active === current && peer.sendFileBinary(current.item.id, chunk) }
                     if (!sent) {
                         if (active !== current) return
                         throw IllegalStateException("LAN_PEER_OFFLINE")
                     }
                     digest.update(chunk)
-                    withContext(stateDispatcher) {
-                        if (active === current) {
-                            current.transferred += count
-                            publishProgress(current)
-                        }
-                    }
+                    if (fileDispatcher === stateDispatcher) recordProgress(current, total)
+                    else withContext(stateDispatcher) { recordProgress(current, total) }
+                    if (++chunks % 16 == 0) yield()
                 }
+                if (total != current.item.size) throw IllegalStateException("SOURCE_CHANGED")
             }
             current.input = null
             if (active !== current) return
@@ -301,7 +342,10 @@ class LanTransferViewModel(
             if (!completed && active === current) throw IllegalStateException("LAN_PEER_OFFLINE")
         } catch (error: Exception) {
             withContext(stateDispatcher) {
-                if (active === current) failOutgoing(current.item.id, errorCode(error))
+                if (active === current) {
+                    peer.sendControl(LanControlFrame.TransferCancel(current.item.id))
+                    failOutgoing(current.item.id, errorCode(error))
+                }
             }
         } finally {
             current.input = null
@@ -311,20 +355,24 @@ class LanTransferViewModel(
         }
     }
 
-    private fun receiveBinary(bytes: ByteArray) {
-        val current = active as? ActiveTransfer.Incoming ?: run {
-            scope.launch { cancelActive("LAN_PROTOCOL_ERROR", notifyPeer = false, cancelled = false) }
-            return
-        }
+    private fun recordProgress(current: ActiveTransfer, total: Long) {
+        if (active !== current) return
+        current.transferred = total
+        publishProgress(current)
+    }
+
+    private suspend fun receiveBinary(bytes: ByteArray) {
+        // Frames already in transit after local cancellation must not cancel the next outgoing file.
+        val current = active as? ActiveTransfer.Incoming ?: return
         if (current.transferred + bytes.size > current.item.size) {
-            scope.launch { cancelActive("LAN_PROTOCOL_ERROR", notifyPeer = true, cancelled = false) }
+            cancelActive("LAN_PROTOCOL_ERROR", notifyPeer = true, cancelled = false)
             return
         }
         runCatching { current.destination.write(bytes) }.onSuccess {
             current.transferred += bytes.size
             publishProgress(current)
         }.onFailure {
-            scope.launch { cancelActive("DESTINATION_WRITE_FAILED", notifyPeer = true, cancelled = false) }
+            cancelActive("DESTINATION_WRITE_FAILED", notifyPeer = true, cancelled = false)
         }
     }
 
@@ -350,6 +398,7 @@ class LanTransferViewModel(
         if (current.item.id != fileId) return
         active = null
         sendGeneration += 1
+        sendJob = null
         replaceItem(itemWithProgress(current, LanTransferStatus.Completed))
         update { it.copy(currentFileId = null) }
         finishPeerFile(fileId)
@@ -396,11 +445,12 @@ class LanTransferViewModel(
 
     private fun publishProgress(current: ActiveTransfer) {
         val timestamp = now()
-        if (lastProgressAt != Long.MIN_VALUE && timestamp - lastProgressAt < 200) return
+        val throttled = lastProgressAt != Long.MIN_VALUE && timestamp - lastProgressAt < 200
+        if (throttled && current.transferred < current.item.size) return
         lastProgressAt = timestamp
         val updated = itemWithProgress(current, LanTransferStatus.Transferring)
         replaceItem(updated)
-        runCatching { foreground.update(updated.direction, updated.name, (updated.progress * 100).toInt()) }
+        if (!throttled) runCatching { foreground.update(updated.direction, updated.name, (updated.progress * 100).toInt()) }
     }
 
     private fun itemWithProgress(current: ActiveTransfer, status: LanTransferStatus): LanTransferItem {
@@ -415,7 +465,7 @@ class LanTransferViewModel(
 
     private fun finishPeerFile(fileId: String) = runCatching { peer.finishFile(fileId) }.getOrNull()
     private fun startForeground(item: LanTransferItem): Boolean = runCatching {
-        foreground.start(item.direction, item.name, 0, ::cancelActive)
+        foreground.start(item.direction, item.name, 0) { cancel(item.id) }
     }.onFailure { setError("FOREGROUND_SERVICE_UNAVAILABLE") }.isSuccess
     private fun setError(code: String) = update { it.copy(error = code) }
     private fun replaceItem(item: LanTransferItem) = update { state -> state.copy(items = state.items.map { if (it.id == item.id) item else it }) }

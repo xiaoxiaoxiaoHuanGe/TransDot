@@ -15,6 +15,46 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class LanSignalingClientTest {
     @Test
+    fun remoteCancelRestartsDiscoveryWithoutImplicitSelection() = runTest {
+        val transport = FakeSocketTransport()
+        val client = LanSignalingClient(session(), transport, backgroundScope)
+        client.start(); transport.open()
+        transport.message("""{"event_id":"e","type":"lan.peers","timestamp":"t","data":{"data":{"peers":[]}}}""")
+        transport.message("""{"event_id":"e","type":"lan.peer_online","timestamp":"t","data":{"session_id":"session","data":{}}}""")
+        transport.message("""{"event_id":"e","type":"lan.cancelled","timestamp":"t","data":{"session_id":"session"}}""")
+        assertEquals(listOf("lan.ready", "lan.ready"), transport.sentTypes())
+        assertTrue(org.json.JSONObject(transport.sent.last()).getJSONObject("data").getBoolean("manual"))
+        assertEquals(null, client.discovery.value.sessionId)
+    }
+
+    @Test
+    fun discoversPeersSelectsByDeviceIdAndSwitchesViaANewManualSocket() = runTest {
+        val transport = FakeSocketTransport()
+        val client = LanSignalingClient(session(), transport, backgroundScope)
+        client.start(); transport.open()
+        val guest = """{"id":"guest","name":"书房电脑","temporary":true,"kind":"web"}"""
+        transport.message("""{"event_id":"e","type":"lan.peers","timestamp":"t","data":{"session_id":"","data":{"peers":[$guest,{"id":"desk","name":"桌面","temporary":false,"kind":"desktop"}]}}}""")
+        assertEquals(listOf("guest", "desk"), client.discovery.value.peers.map { it.id })
+        assertTrue(client.discovery.value.peers.first().temporary)
+        assertFalse(client.select("missing"))
+        assertTrue(client.select("guest"))
+        val selection = org.json.JSONObject(transport.sent.last())
+        assertEquals("lan.select", selection.getString("type"))
+        assertFalse(selection.has("session_id"))
+        assertEquals("guest", selection.getJSONObject("data").getString("device_id"))
+        transport.message("""{"event_id":"e","type":"lan.peer_online","timestamp":"t","data":{"session_id":"s","data":$guest}}""")
+        assertEquals("书房电脑", client.discovery.value.target?.name)
+        client.switchComputer()
+        assertTrue(transport.sockets.first().closed)
+        assertEquals(2, transport.sockets.size)
+        transport.open()
+        val ready = org.json.JSONObject(transport.sent.last()).getJSONObject("data")
+        assertTrue(ready.getBoolean("manual"))
+        assertTrue(ready.getBoolean("discovery"))
+        assertEquals(null, client.discovery.value.target)
+    }
+
+    @Test
     fun authenticatesSendsReadyAndAcceptsServerSession() = runTest {
         val transport = FakeSocketTransport()
         val client = LanSignalingClient(session(), transport, backgroundScope, reconnectDelayMillis = 100)
@@ -26,6 +66,7 @@ class LanSignalingClientTest {
         assertEquals("Bearer token", transport.requests.single().authorization)
         transport.open()
         assertEquals("lan.ready", transport.sentTypes().single())
+        assertTrue(org.json.JSONObject(transport.sent.single()).getJSONObject("data").optBoolean("discovery"))
         assertFalse(client.sendAnswer("answer-before-session"))
 
         transport.message("""{"event_id":"e1","type":"lan.peer_online","timestamp":"2026-08-20T00:00:00Z","data":{"session_id":"server-session","data":{}}}""")

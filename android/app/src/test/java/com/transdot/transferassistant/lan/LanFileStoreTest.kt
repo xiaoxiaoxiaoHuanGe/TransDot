@@ -13,6 +13,34 @@ import org.junit.Test
 
 class LanFileStoreTest {
     @Test
+    fun onlyVerifiedOutputIsPublished() {
+        val access = FakeAccess(size = 3)
+        val store = LanFileStore(access)
+        val bytes = "abc".toByteArray()
+        val destination = store.openDestination("x", "", 3)
+        destination.write(bytes) {}
+        assertEquals(0, access.published)
+        destination.verify(sha256Hex(bytes))
+        assertEquals(1, access.published)
+        val invalid = store.openDestination("x", "", 3)
+        invalid.write(bytes) {}
+        assertStoreCode("FILE_HASH_MISMATCH") { invalid.verify("00".repeat(32)) }
+        assertEquals(1, access.published)
+        assertTrue(access.deleted)
+    }
+
+    @Test
+    fun batchesNetworkChunksBeforeWritingToProvider() {
+        val access = FakeAccess(size = 8L * LAN_CHUNK_BYTES)
+        val destination = LanFileStore(access).openDestination("large", "", 8L * LAN_CHUNK_BYTES)
+        val chunk = ByteArray(LAN_CHUNK_BYTES) { it.toByte() }
+        repeat(8) { destination.write(chunk) {} }
+        destination.finish()
+        assertEquals(8 * LAN_CHUNK_BYTES, access.output.size())
+        assertTrue(access.writes in 1..2)
+    }
+
+    @Test
     fun rejectsUnknownOversizeAndInsufficientSpace() {
         assertStoreCode("FILE_SIZE_UNKNOWN") { LanFileStore(FakeAccess(size = null)).inspect("source") }
         assertStoreCode("FILE_TOO_LARGE") { LanFileStore(FakeAccess(size = MAX_LAN_FILE_BYTES + 1)).inspect("source") }
@@ -79,8 +107,16 @@ class LanFileStoreTest {
         override val availableBytes: Long? = Long.MAX_VALUE,
         private val failWrite: Boolean = false,
     ) : LanContentAccess {
-        val output = ByteArrayOutputStream()
+        var writes = 0
+        val output = object : ByteArrayOutputStream() {
+            override fun write(bytes: ByteArray, off: Int, len: Int) {
+                writes++
+                super.write(bytes, off, len)
+            }
+        }
         var deleted = false
+        var published = 0
+        override fun publish(destinationId: String) { published++ }
 
         override fun inspect(sourceId: String) = size?.let { LanFileMetadata(sourceId, "报告.txt", "text/plain", it) }
         override fun openInput(sourceId: String): InputStream = ByteArrayInputStream(sourceBytes)

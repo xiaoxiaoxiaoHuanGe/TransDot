@@ -15,6 +15,12 @@ fn main() {
                 "clipboard_enabled",
                 "receiver_diagnostic",
                 "panel_action",
+                "lan_begin",
+                "lan_append",
+                "lan_finish",
+                "lan_abort",
+                "lan_open_folder",
+                "lan_received",
             ]),
         ),
     )

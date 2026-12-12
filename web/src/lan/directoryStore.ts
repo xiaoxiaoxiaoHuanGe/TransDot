@@ -2,7 +2,9 @@ import type { DirectoryHandle, HandlePersistence } from './types'
 
 const databaseName = 'transdot-lan'
 const storeName = 'settings'
-const directoryKey = 'receive-directory'
+// Older builds made choosing a directory mandatory. Only an explicit override
+// made after Downloads became available should replace the system default.
+const directoryKey = 'preferred-receive-directory'
 
 export type DirectoryPermissionResult = 'granted' | 'permission-required' | 'denied'
 

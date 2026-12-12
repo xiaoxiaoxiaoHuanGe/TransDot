@@ -626,7 +626,13 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   const [historyBusy, setHistoryBusy] = useState(false)
   const [editSupported, setEditSupported] = useState(false)
   const [lanOpen, setLanOpen] = useState(false)
-  useEffect(() => { void request<{ capabilities?: string[] }>('/api/v1/instance/info').then((info) => setEditSupported(info.capabilities?.includes('message_edit_v1') ?? false)).catch(() => {}) }, [])
+  const [lanDiscovery, setLanDiscovery] = useState(false)
+  useEffect(() => {
+    void request<{ capabilities?: string[] }>('/api/v1/instance/info').then((info) => {
+      setEditSupported(info.capabilities?.includes('message_edit_v1') ?? false)
+      setLanDiscovery(info.capabilities?.includes('lan_discovery_v1') ?? false)
+    }).catch(() => {})
+  }, [])
   const requestHistory = async () => {
     setHistoryBusy(true)
     try { setHistory(await request<HistoryAccess>('/api/v1/history/request', { method: 'POST' })) }
@@ -1377,11 +1383,12 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     return () => document.removeEventListener('keydown', handleKey)
   }, [lanOpen, viewer, deleteTargets, pasteDuplicates, deviceNameOpen, searchOpen, selecting, downloadSelectionOpen])
 
-  if (lanOpen) return <LanTransferView onBack={() => setLanOpen(false)} />
-
-  return (
+  return (<>
+    <LanTransferView visible={lanOpen} standbyEnabled={lanDiscovery && authSession.authorization_mode === 'trusted'}
+      temporary={temporary} onOpen={() => setLanOpen(true)} onBack={() => setLanOpen(false)} />
     <div
       className="timeline-shell"
+      style={lanOpen ? { display: 'none' } : undefined}
       onPaste={handlePaste}
       onDragEnter={(event) => { event.preventDefault(); setDragging(true) }}
       onDragOver={(event) => event.preventDefault()}
@@ -1666,7 +1673,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
         />
       )}
     </div>
-  )
+  </>)
 }
 
 type TimelineGroup = { key: string, kind: 'single' | 'images', messages: TimelineMessage[] }

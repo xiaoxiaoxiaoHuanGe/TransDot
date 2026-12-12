@@ -171,6 +171,95 @@ afterEach(async () => {
   host.remove()
 })
 
+function simulateLanServer() {
+  const sockets: any[] = []
+  class LocalSocket {
+    readyState = 1
+    sent: any[] = []
+    constructor() {
+      sockets.push(this)
+      queueMicrotask(() => this.onopen?.())
+    }
+    send(value: string) { this.sent.push(JSON.parse(value)) }
+    close() { this.readyState = 3 }
+  }
+  globalThis.WebSocket = LocalSocket as any
+  return sockets
+}
+
+test('trusted computers wait for a phone before the user opens LAN, reuse the socket, and stop on revocation', async () => {
+  const sockets = simulateLanServer()
+  routes['/api/v1/instance/info'] = () => json({ capabilities:['lan_discovery_v1'] })
+  await mount()
+  assert.equal(sockets.length,1)
+  assert.deepEqual(sockets[0].sent[0].data,{kind:'desktop',standby:true})
+  await click('局域网快传')
+  assert.equal(sockets.length,1)
+  assert.deepEqual(sockets[0].sent.at(-1).data,{kind:'desktop',standby:false})
+  assert.ok(byLabel('打开下载文件夹'))
+  assert.equal(host.querySelector<HTMLButtonElement>('.lan .primary')?.disabled,false)
+  await key('Escape')
+  assert.equal(sockets[0].sent.at(-1).data.standby,true)
+  await act(async () => emit('invalid'))
+  assert.equal(sockets[0].readyState,3)
+})
+
+for (const temporary of [true,false]) {
+  test((temporary?'temporary authorization':'legacy server')+' connects only inside LAN', async () => {
+    const sockets = simulateLanServer()
+    if (temporary) {
+      routes['/api/v1/auth/session'] = () => json({...identity, authorization_mode:'temporary',
+        authorization_expires_at:new Date(Date.now()+3600000).toISOString()})
+      routes['/api/v1/instance/info'] = () => json({capabilities:['lan_discovery_v1']})
+    }
+    await mount()
+    assert.equal(sockets.length,0)
+    await click('局域网快传')
+    assert.equal(sockets.length,1)
+    assert.equal(sockets[0].sent[0].type,'lan.ready')
+    if (temporary) assert.equal(sockets[0].sent[0].data.standby,false)
+    assert.ok(byLabel('打开下载文件夹'))
+    await key('Escape')
+    assert.equal(sockets[0].readyState,3)
+  })
+}
+
+test('desktop LAN defaults to Downloads, allows a custom folder and can reset it', async () => {
+  simulateLanServer()
+  const folder={kind:'directory',name:'收件箱',queryPermission:async ()=>'granted'}
+  Object.assign(window,{showDirectoryPicker:async()=>folder})
+  await mount()
+  await click('局域网快传')
+  await click('更改接收文件夹')
+  assert.match(host.textContent!,/收件箱/)
+  await click('恢复系统下载文件夹')
+  assert.ok(byLabel('打开下载文件夹'))
+  assert.doesNotMatch(host.textContent!,/收件箱/)
+})
+
+test('the Downloads writer preserves binary views, ordered offsets, completion and abort', async () => {
+  const {downloadSink} = await import('../client/Lan')
+  const calls: any[] = []
+  window.__TAURI_INTERNALS__.invoke = async (name, payload, options) => {
+    calls.push({name,payload,options})
+    if (name === 'lan_begin') return {id:'ticket',name:'包 (1).zip'} as any
+    return undefined as any
+  }
+  const data = new Uint8Array([99,1,2,3,4,5])
+  const offer = {name:'包.zip',size:5,mime:'application/zip'}
+  const writer = await downloadSink.open(offer)
+  assert.equal(writer.name,'包 (1).zip')
+  await writer.write(data.subarray(1,4))
+  await writer.write(data.subarray(4))
+  await writer.close()
+  const cancelled = await downloadSink.open(offer)
+  await cancelled.abort()
+  assert.deepEqual(calls.map(x => x.name),['lan_begin','lan_append','lan_append','lan_finish','lan_begin','lan_abort'])
+  assert.deepEqual(calls[1].payload,new Uint8Array([1,2,3]))
+  assert.deepEqual(calls[2].options.headers,{'x-tdot-file':'ticket','x-tdot-offset':'3'})
+  assert.deepEqual(calls[3].payload,{id:'ticket'})
+})
+
 test('a single newest-first list lets the user copy and filter without any chat bubbles', async () => {
   await mount()
   assert.ok(input())

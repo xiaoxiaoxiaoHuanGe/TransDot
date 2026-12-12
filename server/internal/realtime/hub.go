@@ -17,10 +17,11 @@ type Event struct {
 }
 
 type Subscription struct {
-	deviceID string
-	events   chan Event
-	replaced chan Event
-	shutdown chan struct{}
+	deviceID     string
+	connectionID string
+	events       chan Event
+	replaced     chan Event
+	shutdown     chan struct{}
 }
 
 func (s *Subscription) Events() <-chan Event      { return s.events }
@@ -38,7 +39,11 @@ func NewHub() *Hub {
 }
 
 func (h *Hub) Subscribe(deviceID string) *Subscription {
-	subscription := &Subscription{
+	return h.SubscribeConnection(deviceID, "")
+}
+
+func (h *Hub) SubscribeConnection(deviceID, connectionID string) *Subscription {
+	subscription := &Subscription{connectionID: connectionID,
 		deviceID: deviceID,
 		events:   make(chan Event, eventBufferSize),
 		replaced: make(chan Event, 1),
@@ -92,17 +97,25 @@ func (h *Hub) Publish(eventType string, data any) {
 }
 
 func (h *Hub) PublishTo(deviceID, eventType string, data any) bool {
+	return h.PublishToConnection(deviceID, "", eventType, data)
+}
+
+func (h *Hub) PublishToConnection(deviceID, connectionID, eventType string, data any) bool {
 	event := newEvent(eventType, data)
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	deviceClients := h.clients[deviceID]
-	for client := range deviceClients {
+	matched := false
+	for client := range h.clients[deviceID] {
+		if connectionID != "" && client.connectionID != connectionID {
+			continue
+		}
+		matched = true
 		select {
 		case client.events <- event:
 		default:
 		}
 	}
-	return len(deviceClients) > 0
+	return matched
 }
 
 func (h *Hub) RevokeDevices(deviceIDs []string) {

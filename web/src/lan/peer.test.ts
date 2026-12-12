@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LAN_CHUNK_BYTES } from './protocol'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex } from '@noble/hashes/utils.js'
 import {
   BUFFERED_AMOUNT_HIGH,
   BUFFERED_AMOUNT_LOW,
@@ -35,7 +37,11 @@ class FakeChannel implements DataChannelLike {
   onbufferedamountlow: (() => void) | null = null
   sent: (string | ArrayBuffer)[] = []
   onSend?: (data: string | ArrayBuffer) => void
-  send(data: string | ArrayBuffer) { this.sent.push(data); this.onSend?.(data) }
+  send(data: string | ArrayBuffer | Uint8Array) {
+    const frame = data instanceof Uint8Array ? data.slice().buffer : data
+    this.sent.push(frame)
+    this.onSend?.(frame)
+  }
   close() { this.readyState = 'closed'; this.onclose?.() }
   open() { this.readyState = 'open'; this.onopen?.() }
   receive(data: string | ArrayBuffer) { this.onmessage?.({ data }) }
@@ -99,6 +105,181 @@ describe('LanPeer', () => {
     expect(cloudFetch).not.toHaveBeenCalled()
     globalThis.fetch = originalFetch
     vi.useRealTimers()
+  })
+
+  it('prefetches just the next block while sending and consumes a cancelled read failure', async () => {
+    const signals = new FakeSignals()
+    const connection = new FakeConnection()
+    const peer = new LanPeer(signals, () => connection, { id: () => 'out' })
+    signals.listener?.({ type: 'lan.peer_online', sessionId: 's1' })
+    await vi.waitFor(() => expect(signals.offers).toHaveLength(1))
+    connection.channel.open()
+    const file = new File([new Uint8Array(4 * 1024 * 1024)], 'large.bin')
+    let rejectRead!: (error: Error) => void
+    const next = new Promise<ArrayBuffer>((_, reject) => { rejectRead = reject })
+    const original = file.slice.bind(file)
+    const slice = vi.spyOn(file, 'slice').mockImplementation((start, end) =>
+      start === 1024 * 1024 ? Object.assign(new Blob(), { arrayBuffer: () => next }) : original(start, end))
+    peer.sendFiles([file])
+    connection.channel.bufferedAmount = BUFFERED_AMOUNT_HIGH
+    connection.channel.receive('{"type":"file_accept","file_id":"out"}')
+    await vi.waitFor(() => expect(connection.channel.onbufferedamountlow).toBeTypeOf('function'))
+    expect(slice).toHaveBeenCalledTimes(2)
+    peer.cancelTransfer()
+    rejectRead(new Error('file removed'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(peer.state.items[0].status).toBe('cancelled')
+    expect(controlFrames(connection.channel).some(f => f.type === 'file_complete')).toBe(false)
+    peer.close()
+  })
+
+  it.each(['finish', 'failed', 'cancelled'])('overlaps only one ordered write and one accumulating batch: %s', async outcome => {
+    const signals = new FakeSignals()
+    const connection = new FakeConnection()
+    let now = 0
+    const peer = new LanPeer(signals, () => connection, { now: () => now += 250 })
+    const writer = new FakeWritable()
+    let finish!: () => void
+    let fail!: () => void
+    writer.write.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      finish = resolve
+      fail = () => reject(new Error('disk full'))
+    }))
+    peer.setReceiveSink({ open: async () => writer })
+    signals.listener?.({ type: 'lan.peer_online', sessionId: 's1' })
+    await vi.waitFor(() => expect(signals.offers).toHaveLength(1))
+    connection.channel.open()
+    const batch = 1024 * 1024
+    const bytes = new Uint8Array(2 * batch)
+    bytes.fill(1, batch)
+    connection.channel.receive(JSON.stringify({ type: 'file_offer', file_id: 'x', name: 'x', mime: '', size: bytes.length }))
+    for (let n = 0; n < bytes.length; n += LAN_CHUNK_BYTES) connection.channel.receive(bytes.slice(n, n + LAN_CHUNK_BYTES).buffer)
+    connection.channel.receive(JSON.stringify({ type: 'file_complete', file_id: 'x', sha256: bytesToHex(sha256(bytes)) }))
+    await vi.waitFor(() => expect(peer.state.items[0]?.transferredBytes).toBeGreaterThan(batch))
+    expect(writer.write).toHaveBeenCalledOnce()
+    expect(writer.close).not.toHaveBeenCalled()
+    if (outcome === 'finish') {
+      finish()
+      await vi.waitFor(() => expect(writer.close).toHaveBeenCalledOnce())
+      expect(writer.write.mock.calls.map(([chunk]) => chunk[0])).toEqual([0, 1])
+      expect(peer.state.items[0].status).toBe('completed')
+    } else {
+      if (outcome === 'cancelled') peer.cancelTransfer()
+      fail()
+      await vi.waitFor(() => expect(writer.abort).toHaveBeenCalledOnce())
+      expect(writer.write).toHaveBeenCalledOnce()
+      expect(writer.close).not.toHaveBeenCalled()
+      expect(peer.state.items[0].status).toBe(outcome)
+      expect(controlFrames(connection.channel).some(f => f.type === 'file_verified')).toBe(false)
+    }
+    peer.close()
+  })
+
+  it('batches reads and handles remote cancel during backpressure', async () => {
+    const signals = new FakeSignals()
+    const connection = new FakeConnection()
+    const peer = new LanPeer(signals, () => connection, { id: () => 'out' })
+    signals.listener?.({ type: 'lan.peer_online', sessionId: 's1', data: { id: 'phone', name: 'Pixel', kind: 'android', temporary: false } })
+    await vi.waitFor(() => expect(signals.offers).toHaveLength(1))
+    connection.channel.open()
+    const file = new File([new Uint8Array(3 * 1024 * 1024)], 'file.bin')
+    const slice = vi.spyOn(file, 'slice')
+    peer.sendFiles([file])
+    connection.channel.onSend = () => {
+      if (connection.channel.sent.length === 19) connection.channel.bufferedAmount = BUFFERED_AMOUNT_HIGH
+    }
+    connection.channel.receive('{"type":"file_accept","file_id":"out"}')
+    await vi.waitFor(() => expect(connection.channel.onbufferedamountlow).toBeTypeOf('function'))
+    expect(slice.mock.calls.length).toBeLessThanOrEqual(3)
+    expect(connection.channel.sent.slice(1).every(d => typeof d !== 'string' && d.byteLength === LAN_CHUNK_BYTES)).toBe(true)
+    connection.channel.receive('{"type":"transfer_cancel","file_id":"out"}')
+    await vi.waitFor(() => expect(peer.state.items[0].status).toBe('cancelled'))
+    expect(peer.state.peer?.name).toBe('Pixel')
+    expect(connection.channel.onbufferedamountlow).toBeNull()
+    peer.close()
+  })
+
+  it('coalesces frames for the sink and commits only after verification', async () => {
+    const signals = new FakeSignals()
+    const connection = new FakeConnection()
+    const peer = new LanPeer(signals, () => connection)
+    const writer = Object.assign(new FakeWritable(), { name: 'x' })
+    writer.close.mockImplementation(async () => { writer.name = 'x (1)' })
+    peer.setReceiveSink({ open: async () => writer })
+    signals.listener?.({ type: 'lan.peer_online', sessionId: 's1' })
+    await vi.waitFor(() => expect(signals.offers).toHaveLength(1))
+    connection.channel.open()
+    const bytes = new Uint8Array(1024 * 1024 + 3).fill(42)
+    connection.channel.receive(JSON.stringify({ type: 'file_offer', file_id: 'x', name: 'x', mime: '', size: bytes.length }))
+    for (let n = 0; n < bytes.length; n += LAN_CHUNK_BYTES) connection.channel.receive(bytes.slice(n, n + LAN_CHUNK_BYTES).buffer)
+    await vi.waitFor(() => expect(writer.write).toHaveBeenCalledOnce())
+    expect(writer.close).not.toHaveBeenCalled()
+    connection.channel.receive(JSON.stringify({ type: 'file_complete', file_id: 'x', sha256: bytesToHex(sha256(bytes)) }))
+    await vi.waitFor(() => expect(writer.close).toHaveBeenCalledOnce())
+    expect(writer.write.mock.calls.map(([chunk]) => chunk.length)).toEqual([1024 * 1024, 3])
+    expect(peer.state.items[0].status).toBe('completed')
+    expect(peer.state.items[0].name).toBe('x (1)')
+    peer.close()
+  })
+
+  it('aborts a corrupt transfer without finalizing or downloading it', async () => {
+    const signals = new FakeSignals()
+    const connection = new FakeConnection()
+    const peer = new LanPeer(signals, () => connection)
+    const writer = new FakeWritable()
+    peer.setReceiveSink({ open: async () => writer })
+    signals.listener?.({ type: 'lan.peer_online', sessionId: 's1' })
+    await vi.waitFor(() => expect(signals.offers).toHaveLength(1))
+    connection.channel.open()
+    connection.channel.receive('{"type":"file_offer","file_id":"x","name":"x","mime":"","size":1}')
+    connection.channel.receive(new Uint8Array([1]).buffer)
+    connection.channel.receive(JSON.stringify({ type: 'file_complete', file_id: 'x', sha256: '0'.repeat(64) }))
+    await vi.waitFor(() => expect(writer.abort).toHaveBeenCalledOnce())
+    expect(writer.close).not.toHaveBeenCalled()
+    expect(peer.state.items[0]).toMatchObject({ status: 'failed', error: 'HASH_MISMATCH' })
+    expect(controlFrames(connection.channel).at(-1)).toMatchObject({ type: 'file_failed' })
+    peer.close()
+  })
+
+  it('does not overwrite a same-named file or truncate after a permission error', async () => {
+    const signals = new FakeSignals()
+    const connection = new FakeConnection()
+    const peer = new LanPeer(signals, () => connection)
+    const directory = new FakeDirectory()
+    directory.getFileHandle.mockImplementation(async (name, options) => {
+      if (name === 'x.txt') return { createWritable: async () => directory.writable }
+      if (name === 'y.txt') throw new DOMException('permission', 'NotAllowedError')
+      if (!options?.create) throw new DOMException('absent', 'NotFoundError')
+      return { createWritable: async () => directory.writable }
+    })
+    peer.setReceiveDirectory(directory)
+    signals.listener?.({ type: 'lan.peer_online', sessionId: 's1' })
+    await vi.waitFor(() => expect(signals.offers).toHaveLength(1))
+    connection.channel.open()
+    connection.channel.receive('{"type":"file_offer","file_id":"x","name":"x.txt","mime":"","size":1}')
+    await vi.waitFor(() => expect(directory.getFileHandle).toHaveBeenCalledWith('x (1).txt', { create: true }))
+    expect(directory.getFileHandle).not.toHaveBeenCalledWith('x.txt', { create: true })
+    peer.cancelTransfer()
+    connection.channel.receive('{"type":"file_offer","file_id":"y","name":"y.txt","mime":"","size":1}')
+    await vi.waitFor(() => expect(controlFrames(connection.channel).at(-1)).toMatchObject({ type: 'file_reject', file_id: 'y' }))
+    expect(directory.getFileHandle).not.toHaveBeenCalledWith('y.txt', { create: true })
+    peer.close()
+  })
+
+  it('clears an abandoned incoming file after a minute without data', async () => {
+    vi.useFakeTimers()
+    const signals = new FakeSignals()
+    const connection = new FakeConnection()
+    const peer = new LanPeer(signals, () => connection)
+    const writer = new FakeWritable()
+    peer.setReceiveSink({ open: async () => writer })
+    signals.listener?.({ type: 'lan.peer_online', sessionId: 's1' })
+    connection.channel.open()
+    connection.channel.receive('{"type":"file_offer","file_id":"x","name":"x","mime":"","size":1}')
+    await vi.advanceTimersByTimeAsync(60_001)
+    expect(writer.abort).toHaveBeenCalledOnce()
+    expect(peer.state.items[0]).toMatchObject({ status: 'failed', error: 'LAN_TRANSFER_TIMEOUT' })
+    peer.close()
   })
 
   it('creates an empty-ICE ordered DataChannel and becomes connected', async () => {

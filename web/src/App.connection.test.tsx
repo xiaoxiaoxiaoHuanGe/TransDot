@@ -18,11 +18,13 @@ const qr = () => json({
 
 class Socket {
   static opened: Socket[] = []
+  readyState = 1
+  send = vi.fn()
   constructor() { Socket.opened.push(this) }
   onmessage?: (event: { data: string }) => void
   onopen?: () => void
   onclose?: () => void
-  close() { this.onclose?.() }
+  close() { this.readyState = 3; this.onclose?.() }
   revoke(id: string) { this.onmessage?.({ data: JSON.stringify({ type: 'device.revoked', data: { id } }) }) }
 }
 
@@ -60,6 +62,28 @@ afterEach(async () => {
   await act(async () => root.unmount())
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+it.each([
+  ['trusted', true, true], ['trusted', false, false], ['temporary', true, false], [undefined, true, false],
+] as const)('only trusted sessions on discovery servers listen in standby (%s, %s)', async (mode, discovery, standby) => {
+  routes[auth] = () => json({ authenticated: true, device_id: 'browser', authorization_mode: mode,
+    authorization_expires_at: mode === 'temporary' ? new Date(Date.now() + 3600000).toISOString() : undefined })
+  routes['/api/v1/instance/info'] = () => json({ capabilities: discovery ? ['lan_discovery_v1'] : [] })
+  await render()
+  expect(Socket.opened).toHaveLength(standby ? 2 : 1)
+  if (standby) {
+    const socket = Socket.opened[1]
+    await act(async () => socket.onopen?.())
+    expect(JSON.parse(socket.send.mock.calls.at(-1)![0])).toMatchObject({ type: 'lan.ready', data: { kind: 'web', standby: true } })
+  }
+  await act(async () => container.querySelector<HTMLButtonElement>('.lan-mode-command')!.click())
+  expect(Socket.opened).toHaveLength(2)
+  const lan = Socket.opened[1]
+  if (!standby) await act(async () => lan.onopen?.())
+  expect(JSON.parse(lan.send.mock.calls.at(-1)![0])).toMatchObject({ type: 'lan.ready', data: { kind: 'web', standby: false } })
+  await act(async () => container.querySelector<HTMLButtonElement>('.lan-back')!.click())
+  expect(lan.readyState).toBe(standby ? 1 : 3)
 })
 
 it('offers a new pairing after revocation, even in the original bootstrap tab', async () => {

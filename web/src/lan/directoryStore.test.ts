@@ -11,6 +11,37 @@ function fakeHandle(permission: 'granted' | 'prompt' | 'denied'): DirectoryHandl
 }
 
 describe('LAN receive directory store', () => {
+  it('starts with Downloads even if an older version required a writable directory', async () => {
+    const legacy = fakeHandle('granted')
+    const values = new Map([['receive-directory', legacy]])
+    const request = (result: unknown) => {
+      const job = { result, onsuccess: () => {} }
+      queueMicrotask(() => job.onsuccess())
+      return job
+    }
+    const db = {
+      close() {},
+      transaction: () => ({ objectStore: () => ({
+        get: (key: string) => request(values.get(key)),
+        put: (value: DirectoryHandle, key: string) => request(values.set(key, value)),
+        delete: (key: string) => request(values.delete(key)),
+      }) }),
+    }
+    vi.stubGlobal('indexedDB', { open: () => request(db) })
+    try {
+      const store = new DirectoryHandleStore()
+      await expect(store.load()).resolves.toBeUndefined()
+      const optional = fakeHandle('granted')
+      await store.save(optional)
+      await expect(store.load()).resolves.toBe(optional)
+      await store.clear()
+      await expect(store.load()).resolves.toBeUndefined()
+      expect(values.get('receive-directory')).toBe(legacy)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('persists and reloads the selected handle', async () => {
     let saved: DirectoryHandle | undefined
     const persistence: HandlePersistence = {

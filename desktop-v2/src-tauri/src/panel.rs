@@ -298,6 +298,7 @@ pub async fn panel_action(window: WebviewWindow, app: AppHandle, state: tauri::S
         }
         "locked" => {
             panel.0.lock().map_err(|e| e.to_string())?.ready = false;
+            app.state::<super::downloads::Downloads>().cancel();
             switch(&window, false, None).map_err(|e| e.to_string())?;
         }
         "hide" => dismiss(&window),

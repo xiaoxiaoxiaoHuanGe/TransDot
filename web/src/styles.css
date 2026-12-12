@@ -379,6 +379,38 @@ footer { min-height: 68px; display: flex; align-items: center; justify-content: 
 .viewer footer { min-height: 54px; justify-content: center; color: #b9bec6; border-color: rgba(255,255,255,.12); text-transform: none; letter-spacing: 0; }
 
 /* Authenticated LAN transfer workspace */
+.lan-activity {
+  position: fixed;
+  z-index: 20;
+  bottom: 102px;
+  right: max(18px, 4vw);
+  max-width: min(360px, 90vw);
+  display: flex;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 8px 30px rgba(0,0,0,.14);
+}
+.lan-activity button {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  padding: 12px 16px;
+  border: 0;
+  color: var(--text);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.lan-activity strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lan-activity span { color: var(--accent); font-size: 12px; }
+.lan-activity button:last-child:not(:first-child) { flex: none; font-size: 18px; }
+.lan-section .lan-folder { display: inline-flex; align-items: center; gap: 6px; }
+.lan-folder svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.lan-receive .lan-section-heading > div { flex: 1; }
+.lan-section .lan-transfer-row a { display: grid; place-items: center; color: var(--accent); }
+.lan-topbar .connection-badge button { margin-left: 6px; }
 .lan-shell {
   width: min(100% - 40px, 1040px);
   height: 100vh;

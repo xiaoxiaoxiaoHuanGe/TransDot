@@ -17,7 +17,7 @@
 
 ---
 
-TransDot 是自托管的 **Android、Windows 和 Web 文字同步与文件传输工具**。在任一端主动发送文字，其他已连接设备同步显示。手机和网页可点一下复制，[Windows 客户端](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.2.1) 还可自动复制手机和可信网页发送的新文字。
+TransDot 是自托管的 **Android、Windows 和 Web 文字同步与文件传输工具**。在任一端主动发送文字，其他已连接设备同步显示。手机和网页可点一下复制，[Windows 客户端](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.3.0) 还可自动复制手机和可信网页发送的新文字。
 
 Windows 使用[独立单栏面板](desktop-v2/README.md)管理最近记录。按 `Ctrl + Alt + T` 在当前软件上方打开快发窗，输入或粘贴文字后按 `Enter` 发送。再按一次快捷键或按 `Esc` 即可收起并保留未发草稿。
 消息、SQLite 数据库和上传文件保存在你的服务器；设备通过二维码配对，无需注册第三方账号。
@@ -31,7 +31,7 @@ Windows 使用[独立单栏面板](desktop-v2/README.md)管理最近记录。按
 | 📂 批量传输 | Web 支持选择、拖放和粘贴文件；Android 支持多文件及默认保存目录 |
 | 🔗 设备配对 | 首次扫码初始化，授权多个浏览器，查看及撤销设备权限 |
 | 📱 重绑手机 | 已授权 Web 生成重绑二维码，APP 重装后恢复连接并轮换旧凭据 |
-| ⚡ 局域网快传 | Android 与最新版 Chrome/Edge 同网时，通过 WebRTC 直接传文件 |
+| ⚡ 局域网快传 | 手机自动发现在线电脑，Windows 后台接收并保存到系统「下载」。也支持 Chrome 和 Edge |
 | 💾 备份恢复 | Linux 宿主机脚本创建一致性备份，恢复前验证并保留安全备份 |
 
 云端时间线使用服务器存储；局域网快传只经服务器交换信令，文件内容直接在设备之间传输。

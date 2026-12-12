@@ -43,6 +43,7 @@ export function useInbox(
   const [history, setHistory] = useState<Access>()
   const [permissions, setPermissions] = useState(0)
   const [canEdit, setCanEdit] = useState(false)
+  const [lanDiscovery, setLanDiscovery] = useState(false)
   const [deviceName, setDeviceName] = useState(session.display_name || 'Windows 电脑')
   const [lifetime] = useState(() => new AbortController())
   const signal = lifetime.signal
@@ -162,6 +163,7 @@ export function useInbox(
     void api<{ capabilities?: string[] }>('instance/info', { signal })
       .then((info) => {
         setCanEdit(info.capabilities?.includes('message_edit_v1') || false)
+        setLanDiscovery(info.capabilities?.includes('lan_discovery_v1') || false)
       })
       .catch(() => {})
     if (session.authorization_mode !== 'temporary') {
@@ -272,6 +274,7 @@ export function useInbox(
     searching,
     deviceName,
     canEdit,
+    lanDiscovery,
     upsert,
     remove,
     fail,
