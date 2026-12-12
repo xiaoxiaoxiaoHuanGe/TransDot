@@ -10,6 +10,7 @@ const phoneText = id => ({id, type:'text', source_device_id:'phone-1', text_cont
 async function createMockReceiver() {
   const calls = []
   const sockets = []
+  const events = []
   const server = {deviceId:'own-desktop', nextPage:null}
   let latestMessages = []
   let pollCallback = null
@@ -58,17 +59,56 @@ async function createMockReceiver() {
     },
   }
   vm.runInNewContext(script, environment)
+  page.__transdotDesktopReceiver?.start?.(server.deviceId, (type, data) => events.push({type, data}))
   for(let n=0;n<5;n++) await new Promise(resolve=>setImmediate(resolve))
   assert.equal(sockets.length,1,'paired session starts realtime listener')
   assert.match(sockets[0].url, /^wss:\/\//)
   return {
-    calls, sockets, page, server, setLatestMessages: items=>{ latestMessages = items },
+    calls, sockets, page, server, events, setLatestMessages: items=>{ latestMessages = items },
     get polling() { return !!pollCallback },
+    get retryScheduled() { return !!retryCallback },
     copies: () => calls.filter(x => x.name === 'copy_text').map(x => x.args.text),
     poll: async () => { pollCallback?.(); await settle() },
     retry: async () => { const fn = retryCallback; retryCallback = null; fn(); await settle() },
   }
 }
+
+test('the history view shares the receiver socket, including manual-only messages', async()=>{
+  const r = await createMockReceiver()
+  assert.equal(r.events[0]?.type, 'snapshot')
+  const msg = {...phoneText('manual'), source_authorization_mode:'temporary'}
+  r.sockets[0].receive('message.created', msg)
+  await settle()
+  assert.ok(r.events.some(e=>e.type==='message.created' && e.data.id==='manual'))
+  assert.equal(r.sockets.length, 1)
+  assert.deepEqual(r.copies(), [])
+  r.sockets[0].receive('device.revoked', {id:r.server.deviceId})
+  assert.ok(r.events.some(e=>e.type==='invalid'))
+})
+
+test('granting history never copies a newly visible older message',async()=>{
+  const r=await createMockReceiver()
+  r.setLatestMessages([phoneText('earlier')])
+  r.sockets[0].receive('history.changed',{device_id:r.server.deviceId,allowed:true})
+  await settle()
+  await r.poll()
+  assert.deepEqual(r.copies(),[])
+  r.sockets[0].receive('message.created',phoneText('live'))
+  await settle()
+  assert.deepEqual(r.copies(),['live'])
+})
+
+test('stopping the view cancels pending writes, polling and connection retries',async()=>{
+  const r=await createMockReceiver()
+  r.sockets[0].receive('message.created',phoneText('before-stop'))
+  r.page.__transdotDesktopReceiver.stop()
+  await settle()
+  assert.deepEqual(r.copies(),[])
+  assert.equal(r.polling,false)
+  assert.ok(r.sockets[0].closed)
+  assert.equal(r.retryScheduled,false)
+  assert.equal(r.sockets.length,1)
+})
 
 test('revoking a different browser leaves the clipboard socket connected', async () => {
   const r = await createMockReceiver()
@@ -224,4 +264,17 @@ test('remote webview bridge self-test writes through native clipboard API',async
   await page.__transdotDesktopTest()
   assert.ok(calls.some(call=>call.name==='copy_text' && call.args.text.includes('桌面消息接收链路测试成功')))
   assert.ok(calls.some(call=>call.name==='receiver_diagnostic' && call.args.status.includes('链路测试成功')))
+})
+
+test('a slow REST response cannot roll back a newer socket change',async()=>{
+  const r=await createMockReceiver()
+  let done
+  r.server.nextPage=new Promise(resolve=>{done=resolve})
+  await r.poll()
+  r.sockets[0].receive('message.created',phoneText('live'))
+  r.setLatestMessages([phoneText('live')])
+  done({ok:true,json:async()=>({messages:[]})})
+  await settle()
+  assert.deepEqual(r.events.filter(e=>e.type==='snapshot').at(-1).data.messages.map(x=>x.id),['live'])
+  assert.deepEqual(r.copies(),['live'])
 })

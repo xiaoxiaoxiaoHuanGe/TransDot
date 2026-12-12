@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "remote",
-  "description": "Only the native clipboard commands are intended for authenticated TransDot web pages. Rust checks actual configured origin for every call.",
+  "description": "The installed desktop panel uses the server's cookie origin. Rust checks the exact window, origin and desktop entry point.",
   "windows": [
     "remote"
   ],
@@ -17,6 +17,7 @@
     "allow-copy-text",
     "allow-copy-image-png",
     "allow-clipboard-enabled",
-    "allow-receiver-diagnostic"
+    "allow-receiver-diagnostic",
+    "allow-panel-action"
   ]
 }

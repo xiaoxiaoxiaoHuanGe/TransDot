@@ -14,6 +14,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 mod session_profile;
+mod panel;
 
 const DEFAULT_SHORTCUT: &str = "Ctrl+Alt+T";
 
@@ -36,6 +37,20 @@ impl Default for Settings {
 }
 
 struct Shared(Mutex<Settings>);
+
+struct Switches {
+    copy: CheckMenuItem<tauri::Wry>,
+    startup: CheckMenuItem<tauri::Wry>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Preferences {
+    #[serde(flatten)]
+    settings: Settings,
+    auto_start: bool,
+    dark: Option<bool>,
+}
 
 // No message contents, tokens or device identifiers are recorded.
 struct ReceiverStatus(Mutex<String>);
@@ -130,20 +145,50 @@ fn origin_matches(actual: &str, expected: &str) -> bool {
 }
 
 fn verify_remote(window: &WebviewWindow, state: &Shared) -> Result<(), String> {
-    if window.label() != "remote" { return Err("无权调用剪贴板".into()); }
-    let current = state.0.lock().map_err(|_| "配置状态不可用")?;
-    if current.server_url.is_empty() ||
-       !origin_matches(&window.url().map_err(|e| e.to_string())?.to_string(), &current.server_url) {
-        return Err("未经授权的服务器来源".into());
+    panel::verify_panel(window, state)?;
+    if !state.0.lock().map_err(|_| "配置状态不可用")?.copy_enabled {
+        return Err("自动复制已关闭".into());
     }
-    if !current.copy_enabled { return Err("自动复制已关闭".into()); }
     Ok(())
 }
 
 #[tauri::command]
-fn get_settings(window: WebviewWindow, state: State<'_, Shared>) -> Result<Settings, String> {
+fn get_settings(app: AppHandle, window: WebviewWindow, state: State<'_, Shared>) -> Result<Preferences, String> {
     if window.label() != "settings" { return Err("只允许在本地设置窗口操作".into()); }
-    state.0.lock().map(|s| s.clone()).map_err(|e| e.to_string())
+    let settings = state.0.lock().map_err(|e| e.to_string())?.clone();
+    Ok(Preferences { settings, auto_start: app.autolaunch().is_enabled().unwrap_or(false), dark: panel::dark_mode(&app) })
+}
+
+fn change_preference(app: &AppHandle, key: &str, value: bool) -> Result<(), String> {
+    let switches = app.state::<Switches>();
+    match key {
+        "copyEnabled" => {
+            let shared = app.state::<Shared>();
+            let mut settings = shared.0.lock().map_err(|e| e.to_string())?;
+            let prior = settings.copy_enabled;
+            settings.copy_enabled = value;
+            let result = save_settings(app, &settings);
+            if result.is_err() { settings.copy_enabled = prior; }
+            drop(settings);
+            let _ = switches.copy.set_checked(if result.is_ok() { value } else { prior });
+            result?;
+            panel::notify(app, false);
+        }
+        "autoStart" => {
+            let manager = app.autolaunch();
+            let result = if value { manager.enable() } else { manager.disable() };
+            let _ = switches.startup.set_checked(manager.is_enabled().unwrap_or(false));
+            result.map_err(|e| e.to_string())?;
+        }
+        _ => return Err("不支持此设置".into()),
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_preference(app: AppHandle, window: WebviewWindow, key: String, value: bool) -> Result<(), String> {
+    if window.label() != "settings" { return Err("只允许在本地设置窗口操作".into()); }
+    change_preference(&app, &key, value)
 }
 
 #[tauri::command]
@@ -178,6 +223,7 @@ fn configure_shortcut(
         }
     }
     let _ = app.global_shortcut().unregister(previous.as_str());
+    panel::notify(&app, false);
     record_status(&app, &format!("全局快捷键已更新为 {normalized}"));
     Ok(normalized)
 }
@@ -192,7 +238,10 @@ async fn configure_server(
         let mut settings = state.0.lock().map_err(|e| e.to_string())?;
         let previous = settings.server_url.clone();
         settings.server_url = origin.clone();
-        save_settings(&app, &settings)?;
+        if let Err(error) = save_settings(&app, &settings) {
+            settings.server_url = previous;
+            return Err(error);
+        }
         previous
     };
     // Changing a running server requires re-creating its WebView so that it gets
@@ -201,7 +250,7 @@ async fn configure_server(
         if previous != origin {
             remote.destroy().map_err(|e| e.to_string())?;
         } else {
-            remote.show().map_err(|e| e.to_string())?;
+            panel::present(&remote, false)?;
             window.hide().ok();
             return Ok(());
         }
@@ -247,11 +296,7 @@ fn copy_image_png(
 fn receiver_diagnostic(
     window: WebviewWindow, app: AppHandle, state: State<'_, Shared>, status: String,
 ) -> Result<(), String> {
-    if window.label() != "remote" { return Err("Invalid window".into()); }
-    let expected = state.0.lock().map_err(|e| e.to_string())?.server_url.clone();
-    if expected.is_empty() || !origin_matches(
-        &window.url().map_err(|e| e.to_string())?.to_string(), &expected
-    ) { return Err("Invalid server origin".into()); }
+    panel::verify_panel(&window, &state)?;
     record_status(&app, &status);
     Ok(())
 }
@@ -269,17 +314,33 @@ fn open_panel(app: &AppHandle) -> Result<(), String> {
     open_remote(app, &server_url, true)
 }
 
+fn open_quick(app: &AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("remote") {
+        if let Some(settings) = app.get_webview_window("settings") { settings.hide().ok(); }
+        return panel::present(&window, true);
+    }
+    open_panel(app)
+}
+
 fn open_settings(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("settings") {
         window.show().map_err(|e| e.to_string())?;
         window.unminimize().ok();
         window.set_focus().ok();
+        window.eval("window.dispatchEvent(new Event('tdot-settings'))").ok();
         return Ok(());
     }
     WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
         .title("TransDot · 设置")
-        .inner_size(560.0, 760.0)
-        .min_inner_size(480.0, 600.0)
+        .theme(panel::dark_mode(app).map(|dark| if dark {tauri::Theme::Dark} else {tauri::Theme::Light}))
+        .inner_size(434.0, 490.0)
+        .min_inner_size(360.0, 420.0)
+        .on_navigation(|url| matches!(url.as_str(),
+            "http://tauri.localhost/index.html" | "https://tauri.localhost/index.html" |
+            "tauri://localhost/index.html" | "http://tauri.localhost/" |
+            "https://tauri.localhost/" | "tauri://localhost/"))
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .center()
         .resizable(true)
         .build()
         .map_err(|e| e.to_string())?;
@@ -289,43 +350,40 @@ fn open_settings(app: &AppHandle) -> Result<(), String> {
 fn open_remote(app: &AppHandle, origin: &str, visible: bool) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("remote") {
         if visible {
-            window.show().map_err(|e| e.to_string())?;
-            window.unminimize().ok();
-            window.set_focus().ok();
+            panel::present(&window, false)?;
         }
         return Ok(());
     }
-    let url = url::Url::parse(origin).map_err(|e| e.to_string())?;
+    panel::reset(app);
     let allowed_origin = origin.to_string();
     let navigation_origin = allowed_origin.clone();
     let script = format!(
-        "window.__TRANSDOT_TRUSTED_ORIGIN__ = {};\n{}",
+        "window.__TRANSDOT_TRUSTED_ORIGIN__ = {};",
         serde_json::to_string(origin).map_err(|e| e.to_string())?,
-        include_str!("inject.js"),
     );
-    WebviewWindowBuilder::new(app, "remote", WebviewUrl::External(url))
+    let window = WebviewWindowBuilder::new(app, "remote", WebviewUrl::App("launch.html".into()))
         .title("TransDot")
-        .inner_size(1160.0, 790.0)
-        .min_inner_size(720.0, 500.0)
+        .inner_size(panel::WIDTH, panel::HEIGHT)
+        .min_inner_size(356.0, 454.0)
+        .center()
+        .decorations(false)
+        .shadow(true)
+        .maximizable(false)
+        .disable_drag_drop_handler()
         .visible(visible)
         .data_directory(session_profile::directory(app)?)
         .enable_clipboard_access()
-        .initialization_script(script.clone())
-        // Some remote pages complete the document lifecycle before their injected
-        // initialization script has a usable Tauri bridge. Re-inject after Finish.
+        .initialization_script(script)
         .on_page_load(move |window, payload| {
-            if payload.event() != tauri::webview::PageLoadEvent::Finished { return; }
-            let actual = match window.url() {
-                Ok(url) => url,
-                Err(_) => return,
-            };
-            if !origin_matches(actual.as_str(), &allowed_origin) { return; }
-            record_status(&window.app_handle(), "服务端网页已加载，正在启动实时接收器");
-            let _ = window.eval(&script);
+            if payload.event() == tauri::webview::PageLoadEvent::Finished && panel::is_launch(payload.url()) {
+                panel::load(window, allowed_origin.clone());
+            }
         })
-        .on_navigation(move |url| url.origin().ascii_serialization() == navigation_origin)
+        .on_navigation(move |url| panel::is_launch(url) || panel::panel_url(url, &navigation_origin))
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .build()
         .map_err(|e| e.to_string())?;
+    panel::fit_initial(&window);
     Ok(())
 }
 
@@ -333,7 +391,11 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !args.iter().skip(1).any(|arg| arg == "--hidden") {
-                let _ = open_panel(app);
+                if args.iter().skip(1).any(|arg| arg == "--quick") {
+                    let _ = open_quick(app);
+                } else {
+                    let _ = open_panel(app);
+                }
             }
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -341,13 +403,13 @@ fn main() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
-                    if event.state == ShortcutState::Pressed { let _ = open_panel(app); }
+                    if event.state == ShortcutState::Pressed { let _ = open_quick(app); }
                 })
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            get_settings, configure_server, configure_shortcut, copy_text, copy_image_png,
-            clipboard_enabled, receiver_diagnostic
+            get_settings, configure_server, configure_shortcut, set_preference, copy_text, copy_image_png,
+            clipboard_enabled, receiver_diagnostic, panel::panel_action
         ])
         .setup(|app| {
             let handle = app.handle();
@@ -356,7 +418,8 @@ fn main() {
             initial.shortcut = normalize_shortcut(&initial.shortcut)
                 .unwrap_or_else(|_| DEFAULT_SHORTCUT.to_string());
             app.manage(Shared(Mutex::new(initial.clone())));
-            app.manage(ReceiverStatus(Mutex::new("等待网页与剪贴板接收器连接".into())));
+            app.manage(panel::Panel::default());
+            app.manage(ReceiverStatus(Mutex::new("等待桌面面板连接".into())));
             if initial.shortcut != saved_shortcut { let _ = save_settings(handle, &initial); }
             if handle.global_shortcut().register(initial.shortcut.as_str()).is_err() {
                 if initial.shortcut != DEFAULT_SHORTCUT
@@ -372,6 +435,7 @@ fn main() {
                 }
             }
             let open = MenuItem::with_id(app, "open", "打开面板", true, None::<&str>)?;
+            let quick = MenuItem::with_id(app, "quick", "快速发送", true, None::<&str>)?;
             let toggle = CheckMenuItem::with_id(app, "toggle", "自动复制", initial.copy_enabled, true, None::<&str>)?;
             let auto_enabled = app.autolaunch().is_enabled().unwrap_or(false);
             let auto = CheckMenuItem::with_id(app, "auto", "开机启动", auto_enabled, true, None::<&str>)?;
@@ -382,10 +446,9 @@ fn main() {
             let exit_separator = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(
                 app,
-                &[&open, &toggle, &auto, &daily_separator, &setup, &shortcut_settings, &exit_separator, &quit],
+                &[&open, &quick, &toggle, &auto, &daily_separator, &setup, &shortcut_settings, &exit_separator, &quit],
             )?;
-            let toggle_menu = toggle.clone();
-            let auto_menu = auto.clone();
+            app.manage(Switches { copy: toggle.clone(), startup: auto.clone() });
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .tooltip("TransDot · 跨设备自动剪贴板")
@@ -393,41 +456,27 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => { let _ = open_panel(app); }
+                    "quick" => { let _ = open_quick(app); }
                     "toggle" => {
-                        let shared = app.state::<Shared>();
-                        let enabled = if let Ok(mut settings) = shared.0.lock() {
-                            let previous = settings.copy_enabled;
-                            let next = !previous;
-                            settings.copy_enabled = next;
-                            if save_settings(app, &settings).is_ok() {
-                                Some(next)
-                            } else {
-                                settings.copy_enabled = previous;
-                                None
-                            }
-                        } else { None };
-                        if let Some(enabled) = enabled {
-                            let _ = toggle_menu.set_checked(enabled);
-                            record_status(app, if enabled { "用户已启用自动复制" } else { "用户已暂停自动复制" });
-                        } else {
-                            let _ = toggle_menu.set_checked(
-                                app.state::<Shared>().0.lock().map(|s| s.copy_enabled).unwrap_or(false)
-                            );
-                        }
+                        let current = app.state::<Shared>().0.lock().map(|s| s.copy_enabled).unwrap_or(false);
+                        let _ = change_preference(app, "copyEnabled", !current);
                     }
                     "auto" => {
-                        let manager = app.autolaunch();
-                        let current = manager.is_enabled().unwrap_or(false);
-                        let result = if current { manager.disable() } else { manager.enable() };
-                        let actual = if result.is_ok() { manager.is_enabled().unwrap_or(!current) } else { current };
-                        let _ = auto_menu.set_checked(actual);
+                        let current = app.autolaunch().is_enabled().unwrap_or(false);
+                        let _ = change_preference(app, "autoStart", !current);
                     }
                     "setup" | "shortcut_settings" => {
-                        if let Some(w) = app.get_webview_window("remote") { w.hide().ok(); }
+                        if let Some(w) = app.get_webview_window("remote") { panel::dismiss(&w); }
                         let _ = open_settings(app);
                     }
                     "quit" => app.exit(0),
                     _ => (),
+                })
+                .on_tray_icon_event(|tray, event| {
+                    use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                        let _ = open_panel(tray.app_handle());
+                    }
                 })
                 .build(app)?;
             let hidden = std::env::args().any(|arg| arg == "--hidden");
@@ -441,7 +490,16 @@ fn main() {
         .on_window_event(|window,event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                window.hide().ok();
+                if window.label() == "remote" {
+                    if let Some(panel) = window.app_handle().get_webview_window("remote") {
+                        panel::dismiss(&panel);
+                    }
+                } else {
+                    window.hide().ok();
+                    if let Some(main) = window.app_handle().get_webview_window("remote") {
+                        if main.is_visible().unwrap_or(false) { let _ = panel::present(&main, false); }
+                    }
+                }
             }
         })
         .run(tauri::generate_context!())

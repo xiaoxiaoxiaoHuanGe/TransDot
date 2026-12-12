@@ -28,19 +28,26 @@ jobs:
           workspaces: "desktop-v2/src-tauri -> target"
       - name: Install icon builder and Tauri CLI
         working-directory: desktop-v2
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Generate exclusive Windows branding
         working-directory: desktop-v2
         run: npm run icons
       - name: Static smoke tests
         working-directory: desktop-v2
         run: npm test
+      - name: Package standalone panel
+        working-directory: desktop-v2
+        run: npm run client
       - name: Rust validation
         working-directory: desktop-v2/src-tauri
         run: cargo test
       - name: Package Tauri Windows installer
         working-directory: desktop-v2
         run: npm run build
+      - name: Launch packaged client against local-only test API
+        working-directory: desktop-v2
+        timeout-minutes: 3
+        run: npm run smoke:windows
       - name: Report actual installer size
         shell: pwsh
         run: |

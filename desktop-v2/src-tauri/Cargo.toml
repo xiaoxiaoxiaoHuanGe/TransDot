@@ -1,6 +1,6 @@
 [package]
 name = "transdot_desktop"
-version = "2.1.0"
+version = "2.2.0"
 description = "TransDot Windows desktop receiver"
 edition = "2021"
 rust-version = "1.90"
@@ -9,7 +9,7 @@ rust-version = "1.90"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "~2.13.0", features = ["tray-icon"] }
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
@@ -21,7 +21,9 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Security_Authentication_Identity", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Authentication_Identity", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+webview2-com = "0.39"
 
 [profile.release]
 panic = "abort"

@@ -2,146 +2,162 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:">
-<title>TransDot · 设置</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src ipc: http://ipc.localhost https://ipc.localhost; img-src 'self' data:">
+<title>TransDot · 桌面设置</title>
 <style>
+:root{font:14px/1.5 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;color-scheme:light dark;--ink:#182338;--dim:#5c6a80;--edge:#dee5ef;--bg:#fff;--soft:#f5f8fc;--accent:#1d63dc;--error:#ae3942}
+:root.dark{color-scheme:dark;--ink:#f1f4fc;--dim:#a8b5ca;--edge:#384255;--bg:#191d25;--soft:#242a36;--accent:#376bd4;--error:#ff96a2}
 *{box-sizing:border-box}
-body{font:15px "Segoe UI","Microsoft YaHei",sans-serif;color:#203967;background:linear-gradient(132deg,#e9f3ff,#fff 60%,#e5f1ff);margin:0;min-height:100vh;display:grid;place-items:center;padding:14px}
-main{width:min(500px,calc(100vw - 28px));max-height:calc(100vh - 28px);overflow:auto;background:#fff;border:1px solid #dce7fa;border-radius:22px;box-shadow:0 18px 70px #1553a51e;padding:28px}
-.mark{background:linear-gradient(135deg,#1fc4ff,#1046da);color:white;border-radius:15px;width:48px;height:48px;display:grid;place-items:center;font-size:23px;font-weight:bold}
-h1{font-size:23px;margin:18px 0 6px}
-h2{font-size:16px;margin:0 0 7px}
-p{line-height:1.65;color:#7484a0;margin:7px 0}
-label{display:block;font-weight:600;margin-top:16px}
-input{width:100%;font:inherit;border-radius:10px;border:1px solid #ccdaf0;padding:12px;margin-top:9px;outline-color:#3d8cff}
-button{width:100%;border:0;border-radius:10px;background:linear-gradient(110deg,#297bfa,#1356c5);color:white;font:inherit;font-weight:600;margin-top:12px;padding:12px;cursor:pointer}
-button:focus-visible,input:focus-visible{outline:2px solid #3d8cff;outline-offset:2px}
-button.secondary{background:#eef4ff;color:#2857a2}
-.section{border:1px solid #e1eafa;border-radius:15px;padding:17px;margin-top:20px;background:#fbfdff}
-.shortcut-row{display:flex;gap:9px;align-items:stretch}
-.shortcut-row input{flex:1;min-width:0;background:#f8fbff;cursor:pointer}
-.shortcut-row button{width:100px;flex:0 0 100px}
-.actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.actions button{margin-top:10px}
-#error,#shortcutStatus{min-height:18px;font-size:13px}
-#error{color:#c43b54}
-#shortcutStatus{color:#2864b7}
-small{display:block;color:#7e8da6;line-height:1.6;margin-top:8px}
-@media(max-width:420px){main{padding:20px}.shortcut-row button{width:88px;flex-basis:88px}}
+body{margin:0;background:var(--bg);color:var(--ink);user-select:none}
+main{padding:22px 24px;max-width:580px;margin:auto}
+header,.line,.top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{margin-bottom:18px}
+header strong{font-size:19px;font-weight:650}
+h2{font-size:13px;font-weight:600;margin:0}
+small,output{font-size:12px;color:var(--dim)}
+output{display:block;min-height:19px;margin-top:6px}
+output.failure{color:var(--error)}
+input,button{font:inherit;color:inherit}
+input:not([type=checkbox]){border:1px solid var(--edge);background:var(--soft);padding:8px 10px;border-radius:9px;min-width:0;flex:1;height:38px}
+button{border-radius:9px;cursor:pointer;background:var(--accent);color:#fff;padding:0 14px;min-height:38px;font-size:13px;font-weight:600;border:none}
+button:hover{filter:brightness(.94)}
+button:disabled{opacity:.6}
+button.secondary{padding:0 8px;background:transparent;color:var(--dim);font-size:12px;min-height:28px}
+button.secondary:hover{background:var(--soft)}
+input:focus-visible,button:focus-visible{outline:2px solid #5590f1;outline-offset:2px}
+.line{margin-top:7px}
+#shortcut{letter-spacing:.025em;cursor:pointer}
+#shortcut:focus{border-color:var(--accent)}
+.group{border-top:1px solid var(--edge);margin-top:13px;padding-top:10px}
+.option{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:51px;cursor:pointer}
+.option span{display:grid;gap:2px}
+.option input{appearance:none;flex:none;width:38px;height:22px;border-radius:24px;background:var(--dim);margin:0;cursor:pointer}
+.option input::before{display:block;content:"";width:16px;height:16px;margin:3px;background:#fff;border-radius:100%}
+.option input:checked{background:var(--accent)}
+.option input:checked::before{transform:translateX(16px)}
 </style>
 </head>
 <body>
 <main>
-  <div class="mark">T.</div>
-  <h1>TransDot Desktop</h1>
-  <p>手机和受信任设备发来的新文字和图片可自动复制到 Windows 剪贴板。</p>
-
-  <section class="section">
-    <h2>服务器设置</h2>
-    <p>连接后用手机扫码授权。</p>
-    <form id="serverForm">
-      <label for="server">服务器 HTTPS 地址</label>
-      <input id="server" type="url" placeholder="https://transdot.example.com:9004" required>
-      <button>连接服务器</button>
-    </form>
-    <p id="error" role="alert"></p>
-  </section>
-
-  <section class="section">
-    <h2>快速打开面板</h2>
-    <p>设置一个全局快捷键。即使 TransDot 缩到系统托盘，也可以快速唤起面板。</p>
-    <label for="shortcut">全局快捷键</label>
-    <div class="shortcut-row">
-      <input id="shortcut" type="text" value="Ctrl+Alt+T" readonly aria-label="当前全局快捷键，点击录制">
-      <button id="capture" type="button" class="secondary">录制快捷键</button>
+  <header><strong>TransDot</strong><small>桌面设置</small></header>
+  <form id="serverForm">
+    <h2><label for="server">服务器地址</label></h2>
+    <div class="line">
+      <input id="server" type="url" placeholder="https://example.com" autocomplete="off" spellcheck="false" required>
+      <button id="connect">连接</button>
     </div>
-    <div class="actions">
-      <button id="saveShortcut" type="button">保存快捷键</button>
-      <button id="resetShortcut" type="button" class="secondary">恢复默认</button>
+    <output id="error" role="alert">请使用 HTTPS 地址，可包含端口。</output>
+  </form>
+  <section class="group">
+    <div class="top">
+      <h2><label for="shortcut">快发快捷键</label></h2>
+      <button id="resetShortcut" class="secondary">恢复默认</button>
     </div>
-    <p id="shortcutStatus" role="status" aria-live="polite">默认快捷键：Ctrl+Alt+T</p>
-    <small>支持字母、数字、F1–F12 和空格键。组合键至少包含 Ctrl、Alt 或 Win；如果与其他程序冲突，请更换组合键。</small>
+    <div class="line">
+      <input id="shortcut" type="text" readonly aria-label="录制快捷键" title="点击后按下新组合键">
+      <button id="capture">录制</button>
+    </div>
+    <output id="shortcutStatus" aria-live="polite">唤起快发窗，按 Esc 返回原软件。</output>
   </section>
-  <small>关闭主窗口不会退出程序。右下角系统托盘可管理自动复制、开机启动和服务器设置。</small>
+  <section class="group">
+    <label class="option">
+      <span>自动复制<small>仅来自手机和可信设备的新文字与图片</small></span>
+      <input type="checkbox" id="copyEnabled" role="switch">
+    </label>
+    <label class="option">
+      <span>开机启动<small>登录 Windows 后在托盘运行</small></span>
+      <input type="checkbox" id="autoStart" role="switch">
+    </label>
+    <output id="preferenceStatus" role="alert"></output>
+  </section>
 </main>
 <script>
-const invoke=(name,args)=>window.__TAURI_INTERNALS__.invoke(name,args);
-const serverInput=document.getElementById('server');
-const serverError=document.getElementById('error');
-const shortcutInput=document.getElementById('shortcut');
-const shortcutStatus=document.getElementById('shortcutStatus');
-const captureButton=document.getElementById('capture');
-let recording=false;
-
-invoke('get_settings').then(data=>{
-  serverInput.value=data.serverUrl||'';
-  shortcutInput.value=data.shortcut||'Ctrl+Alt+T';
-}).catch(error=>{serverError.textContent=String(error)});
-
-document.getElementById('serverForm').addEventListener('submit',async event=>{
-  event.preventDefault();
-  serverError.textContent='';
-  try { await invoke('configure_server',{value:serverInput.value.trim()}); }
-  catch(error){ serverError.textContent=String(error); }
-});
-
-function beginRecording(){
-  recording=true;
-  shortcutInput.value='按下快捷键组合…';
-  shortcutStatus.textContent='正在录制，请按下组合键。按 Esc 可取消。';
-  shortcutInput.focus();
+const invoke=(name,args)=>window.__TAURI_INTERNALS__.invoke(name,args)
+const el=id=>document.getElementById(id)
+const switches=['copyEnabled','autoStart']
+let shortcut='Ctrl+Alt+T'
+let recording=false
+function report(id,text,failed=false){
+  el(id).textContent=text
+  el(id).classList.toggle('failure',failed)
 }
-captureButton.addEventListener('click',beginRecording);
-shortcutInput.addEventListener('click',()=>{if(!recording) beginRecording()});
-
-document.addEventListener('keydown',event=>{
-  if(!recording) return;
-  event.preventDefault();
-  event.stopPropagation();
-  if(event.key==='Escape'){
-    recording=false;
-    invoke('get_settings').then(data=>{shortcutInput.value=data.shortcut||'Ctrl+Alt+T'}).catch(()=>{});
-    shortcutStatus.textContent='已取消录制。';
-    return;
-  }
-  if(['Control','Shift','Alt','Meta'].includes(event.key)) return;
-  let key='';
-  if(/^Key[A-Z]$/.test(event.code)) key=event.code.slice(3);
-  else if(/^Digit[0-9]$/.test(event.code)) key=event.code.slice(5);
-  else if(/^F([1-9]|1[0-2])$/.test(event.key)) key=event.key.toUpperCase();
-  else if(event.code==='Space') key='Space';
-  if(!key){
-    shortcutStatus.textContent='此按键暂不支持，请使用字母、数字、F1–F12 或空格键。';
-    return;
-  }
-  const modifiers=[];
-  if(event.ctrlKey) modifiers.push('Ctrl');
-  if(event.altKey) modifiers.push('Alt');
-  if(event.shiftKey) modifiers.push('Shift');
-  if(event.metaKey) modifiers.push('Super');
-  if(!event.ctrlKey&&!event.altKey&&!event.metaKey){
-    shortcutStatus.textContent='请至少同时按住 Ctrl、Alt 或 Win。';
-    return;
-  }
-  shortcutInput.value=[...modifiers,key].join('+');
-  recording=false;
-  shortcutStatus.textContent='快捷键已录制，点击“保存快捷键”后生效。';
-},true);
-
-async function saveShortcut(){
-  shortcutStatus.textContent='';
+function finish(text='唤起快发窗，按 Esc 返回原软件。',error=false){
+  recording=false
+  el('shortcut').value=shortcut.replace('Super','Win')
+  el('capture').textContent='录制'
+  report('shortcutStatus',text,error)
+}
+async function load(all){
   try{
-    const saved=await invoke('configure_shortcut',{value:shortcutInput.value});
-    shortcutInput.value=saved;
-    shortcutStatus.textContent='快捷键已保存：'+saved;
-  }catch(error){ shortcutStatus.textContent=String(error); }
+    const data=await invoke('get_settings')
+    const dark=data.dark??matchMedia('(prefers-color-scheme: dark)').matches
+    document.documentElement.classList.toggle('dark',dark)
+    document.documentElement.style.colorScheme=dark?'dark':'light'
+    switches.forEach(key=>{el(key).checked=!!data[key]})
+    if(all){
+      el('server').value=data.serverUrl||''
+      shortcut=data.shortcut||'Ctrl+Alt+T'
+      finish()
+      report('error','请使用 HTTPS 地址，可包含端口。')
+      report('preferenceStatus','')
+      if(!data.serverUrl)el('server').focus()
+    }
+  }catch(error){report('error',String(error),true)}
 }
-document.getElementById('saveShortcut').addEventListener('click',saveShortcut);
-document.getElementById('resetShortcut').addEventListener('click',async()=>{
-  shortcutInput.value='Ctrl+Alt+T';
-  await saveShortcut();
-});
+window.addEventListener('tdot-settings',()=>load(true))
+window.addEventListener('tdot-theme',()=>load(false))
+window.addEventListener('focus',()=>load(false))
+void load(true)
+el('serverForm').addEventListener('submit',async event=>{
+  event.preventDefault()
+  el('connect').disabled=true
+  try{await invoke('configure_server',{value:el('server').value.trim()})}
+  catch(error){report('error',String(error),true)}
+  finally{el('connect').disabled=false}
+})
+for(const key of switches)el(key).addEventListener('change',async event=>{
+  const input=event.target
+  const value=input.checked
+  input.disabled=true
+  try{await invoke('set_preference',{key,value});report('preferenceStatus','')}
+  catch(error){input.checked=!value;report('preferenceStatus',String(error),true)}
+  finally{input.disabled=false}
+})
+async function save(value){
+  recording=false
+  el('capture').disabled=true
+  try{
+    shortcut=await invoke('configure_shortcut',{value})
+    finish('快捷键已保存。')
+  }catch(error){finish(String(error),true)}
+  finally{el('capture').disabled=false}
+}
+function record(){
+  if(recording){finish();return}
+  recording=true
+  el('shortcut').value='按下新的组合键…'
+  el('capture').textContent='取消'
+  el('shortcut').focus()
+  report('shortcutStatus','请包含 Ctrl、Alt 或 Win。按 Esc 取消录制。')
+}
+el('capture').addEventListener('click',record)
+el('shortcut').addEventListener('click',()=>{if(!recording)record()})
+el('resetShortcut').addEventListener('click',()=>save('Ctrl+Alt+T'))
+document.addEventListener('keydown',event=>{
+  if(!recording)return
+  event.preventDefault()
+  if(event.key==='Escape'){finish();return}
+  if(['Control','Shift','Alt','Meta'].includes(event.key))return
+  const key=/^Key[A-Z]$/.test(event.code)?event.code.slice(3):/^Digit[0-9]$/.test(event.code)?event.code.slice(5):
+    /^F([1-9]|1[0-2])$/.test(event.code)?event.code:event.code==='Space'?'Space':''
+  if(!key||(!event.ctrlKey&&!event.altKey&&!event.metaKey)){
+    report('shortcutStatus','请用 Ctrl、Alt 或 Win 搭配字母、数字、空格或 F1–F12。',true)
+    return
+  }
+  const parts=[event.ctrlKey&&'Ctrl',event.altKey&&'Alt',event.shiftKey&&'Shift',event.metaKey&&'Super',key]
+  void save(parts.filter(Boolean).join('+'))
+},true)
 </script>
 </body>
 </html>

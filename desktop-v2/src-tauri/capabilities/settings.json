@@ -9,6 +9,7 @@
     "core:default",
     "allow-get-settings",
     "allow-configure-server",
-    "allow-configure-shortcut"
+    "allow-configure-shortcut",
+    "allow-set-preference"
   ]
 }

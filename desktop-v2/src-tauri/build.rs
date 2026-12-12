@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=../build/client.html");
     // Explicit app permissions are required for custom commands invoked by
     // remote WebView2 pages. A mere core:default remote capability cannot
     // authorize these commands on current Tauri 2.
@@ -8,10 +9,12 @@ fn main() {
                 "get_settings",
                 "configure_server",
                 "configure_shortcut",
+                "set_preference",
                 "copy_text",
                 "copy_image_png",
                 "clipboard_enabled",
                 "receiver_diagnostic",
+                "panel_action",
             ]),
         ),
     )

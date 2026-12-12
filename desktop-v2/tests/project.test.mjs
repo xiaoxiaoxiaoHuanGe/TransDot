@@ -22,9 +22,9 @@ test('the remote WebView selects a stable per-user profile before navigation', (
   assert.doesNotMatch(profiles, /read_dir\(/, 'never choose from previous Windows logons')
 })
 test('desktop version is consistent across installer, Rust binary and package', () => {
-  assert.equal(JSON.parse(read('package.json')).version, '2.1.0')
-  assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, '2.1.0')
-  assert.match(read('src-tauri/Cargo.toml'), /^version = "2\.1\.0"\s*$/m)
+  assert.equal(JSON.parse(read('package.json')).version, '2.2.0')
+  assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, '2.2.0')
+  assert.match(read('src-tauri/Cargo.toml'), /^version = "2\.2\.0"\s*$/m)
 })
 test('Tauri uses system WebView2 instead of embedded Chromium',()=>{
  const config=JSON.parse(read('src-tauri/tauri.conf.json'))
@@ -69,7 +69,7 @@ test('tray menu stays focused on daily actions and shortcut settings',()=>{
  assert.doesNotMatch(rust,/MenuItem::with_id\(app, "remote_test"/)
 })
 
-test('global shortcut is configurable, persistent, and defaults to Ctrl+Shift+T',()=>{
+test('global shortcut is configurable, persistent, and defaults to Ctrl+Alt+T',()=>{
  const rust=read('src-tauri/src/main.rs')
  const ui=read('ui/index.html')
  const cargo=read('src-tauri/Cargo.toml')
@@ -87,11 +87,21 @@ test('global shortcut is configurable, persistent, and defaults to Ctrl+Shift+T'
  assert.ok(settings.permissions.includes('allow-configure-shortcut'))
 })
 
-test('receiver is reinjected after remote page load and has REST fallback',()=>{
+test('desktop uses a packaged UI with a native quick mode and no remote homepage',()=>{
   const main=read('src-tauri/src/main.rs')
-  const js=read('src-tauri/src/inject.js')
+  assert.doesNotMatch(main,/WebviewUrl::External|1160\.0|720\.0, 500\.0/)
+  assert.match(main,/\.decorations\(false\)/)
+  assert.match(main,/\.disable_drag_drop_handler\(\)/)
+  assert.match(main,/ShortcutState::Pressed[\s\S]*?open_quick/)
   assert.match(main,/\.on_page_load/)
-  assert.match(main,/window\.eval\(&script\)/)
+  const native=read('src-tauri/src/panel.rs')
+  assert.match(native,/include_bytes!.*client\.html/)
+  assert.match(native,/AddWebResourceRequestedFilter/)
+  assert.match(native,/add_WebResourceRequested/)
+  assert.match(native,/SetForegroundWindow/)
+  assert.match(native,/work_area\(/)
+  assert.match(native,/verify_panel/)
+  const js=read('src-tauri/src/inject.js')
   assert.match(js,/pollNewMessages/)
   assert.match(js,/latestInitialized/)
 })
@@ -110,8 +120,8 @@ test('remote WebView custom clipboard commands have real Tauri ACL grants',()=>{
  const build=read('src-tauri/build.rs')
  const remote=JSON.parse(read('src-tauri/capabilities/remote.json'))
  const local=JSON.parse(read('src-tauri/capabilities/settings.json'))
- const remoteCommands=['copy_text','copy_image_png','clipboard_enabled','receiver_diagnostic']
- const localCommands=['get_settings','configure_server','configure_shortcut']
+ const remoteCommands=['copy_text','copy_image_png','clipboard_enabled','receiver_diagnostic','panel_action']
+ const localCommands=['get_settings','configure_server','configure_shortcut','set_preference']
  assert.match(build,/AppManifest::new\(\)\.commands/)
  for(const command of [...remoteCommands,...localCommands]) {
    assert.ok(build.includes('"'+command+'"'), 'manifest must register '+command)
@@ -127,4 +137,27 @@ test('remote WebView custom clipboard commands have real Tauri ACL grants',()=>{
  }
  assert.deepEqual(remote.windows,['remote'])
  assert.deepEqual(local.windows,['settings'])
+})
+
+test('automatic copy and startup switches stay inside the local settings window',()=>{
+  const ui=read('ui/index.html')
+  const rust=read('src-tauri/src/main.rs')
+  assert.match(ui,/id="copyEnabled"/)
+  assert.match(ui,/id="autoStart"/)
+  assert.match(ui,/set_preference/)
+  assert.match(rust,/fn set_preference[\s\S]*?window.label\(\) != "settings"/)
+  assert.match(rust,/set_checked\(/)
+  assert.doesNotMatch(read('client/Workspace.tsx'),/set_preference/)
+})
+
+test('client is offline packaged and playback does not depend on web views',()=>{
+  const entry=read('client/main.tsx')
+  assert.doesNotMatch(entry,/web\/src\/(App|main|styles|timeline)/)
+  const shell=read('src-tauri/src/panel.rs')
+  assert.match(shell,/COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT/)
+  assert.match(shell,/\.transdot\/panel/)
+  const compile=read('scripts/build-client.mjs')
+  assert.match(compile,/sha256/)
+  assert.doesNotMatch(compile,/unsafe-eval/)
+  assert.match(read('client/Desktop.tsx'),/桌面组件未就绪/)
 })

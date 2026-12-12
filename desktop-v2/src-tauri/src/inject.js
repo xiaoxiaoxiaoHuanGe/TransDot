@@ -1,13 +1,12 @@
-/* Runs in the top-level remote TransDot document, not in the local settings page.
-   The host only permits server origin navigation. Rust commands independently
-   verify the same configured origin before touching the OS clipboard. */
+/* One receiver shared by the packaged history and quick-send views. WebView2
+   retains the HttpOnly credentials. Never pass them to the native bridge. */
 (() => {
   if (window.top !== window ||
       window.location.origin !== window.__TRANSDOT_TRUSTED_ORIGIN__) return;
   if (window.__transdotDesktopReceiver) return;
-  window.__transdotDesktopReceiver = true;
+  let notify = () => {};
   let socket = null;
-  let closed = false;
+  let closed = true;
   let timer = null;
   let ownDeviceId = "";
   let lifetime = new AbortController();
@@ -15,6 +14,10 @@
   let pollTimer = null;
   let polling = false;
   let latestInitialized = false;
+  let snapshotEpoch = 0;
+  let ticks = 0;
+  let connected = false;
+  let queuedRefresh = false;
   const seen = new Set();
   const invoke = (name, args) => {
     const fn = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
@@ -47,11 +50,19 @@
     ownDeviceId = "";
     seen.clear();
     latestInitialized = false;
+    queuedRefresh = false;
+    connected = false;
+    ticks = 0;
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = null;
     polling = false;
     socket?.close();
     socket = null;
+  }
+  function invalidate() {
+    resetReceiver();
+    notify("invalid");
+    retry();
   }
   function safeImagePath(value) {
     try {
@@ -87,7 +98,9 @@
     // temporary sender overwrite or cancel a pending trusted clipboard write.
     if (message.source_authorization_mode !== undefined &&
         message.source_authorization_mode !== "trusted") return;
-    if (seen.size > 1024) seen.clear();
+    if (seen.size > 1024) {
+      for (const id of seen) { seen.delete(id); if (seen.size <= 512) break; }
+    }
     seen.add(message.id);
     const requestId = ++counter;
     const {signal} = lifetime;
@@ -119,6 +132,7 @@
     } catch (error) {
       if (signal.aborted) return;
       console.warn("[TransDot v2] Clipboard sync error:",error);
+      notify("copyError", message.id);
       await updateStatus('剪贴板操作失败: ' + String(error).slice(0,180));
     }
   }
@@ -126,19 +140,22 @@
   // while this fallback handles dropped events or a disconnected socket.
   // The first successful fetch only seeds IDs: no historical clipboard writes.
   async function pollNewMessages() {
-    if (closed || polling || !ownDeviceId) return;
+    if (closed || !ownDeviceId) return;
+    if (polling) { queuedRefresh = true; return; }
+    const epoch = snapshotEpoch;
     const {signal} = lifetime;
     polling = true;
     try {
       const response = await fetch('/api/v1/messages?limit=50', {
         credentials: 'same-origin', cache: 'no-store', signal
       });
-      if (signal.aborted) return;
-      if (response.status === 401) { resetReceiver(); retry(); return; }
+      if (signal.aborted || epoch !== snapshotEpoch) return;
+      if (response.status === 401) { invalidate(); return; }
       if (!response.ok) throw new Error('消息校验 HTTP ' + response.status);
       const page = await response.json();
-      if (signal.aborted) return;
+      if (signal.aborted || epoch !== snapshotEpoch) return;
       if (!Array.isArray(page.messages)) throw new Error('消息列表格式无效');
+      notify("snapshot", page);
       const sorted = page.messages.slice().sort((a,b) =>
         Date.parse(a.created_at || '') - Date.parse(b.created_at || ''));
       if (!latestInitialized) {
@@ -150,12 +167,16 @@
       }
     } catch (error) {
       if (signal.aborted) return;
+      notify("syncError");
       await updateStatus('消息校验失败：' + String(error).slice(0,120));
     } finally {
-      if (!signal.aborted) polling = false;
+      if (!signal.aborted) {
+        polling = false;
+        if (queuedRefresh) { queuedRefresh = false; void pollNewMessages(); }
+      }
     }
   }
-  async function connect() {
+  async function connect(initialDeviceId) {
     if (closed || socket || location.origin !== window.__TRANSDOT_TRUSTED_ORIGIN__) return;
     if (!window.__TAURI__?.core?.invoke && !window.__TAURI_INTERNALS__?.invoke) {
       console.warn('[TransDot v2] Native clipboard bridge unavailable on remote origin');
@@ -171,36 +192,46 @@
     }
     let {signal} = lifetime;
     try {
-      const result = await fetch("/api/v1/auth/session",
-        {credentials:"same-origin",cache:"no-store",signal});
-      if (signal.aborted) return;
-      if (!result.ok) {
-        if (result.status === 401 && ownDeviceId) resetReceiver();
-        await updateStatus('等待设备授权: HTTP ' + result.status);
-        retry(); return;
+      if (!initialDeviceId) {
+        const result = await fetch("/api/v1/auth/session",
+          {credentials:"same-origin",cache:"no-store",signal});
+        if (signal.aborted) return;
+        if (!result.ok) {
+          if (result.status === 401) { invalidate(); return; }
+          retry(); return;
+        }
+        const session = await result.json();
+        if (signal.aborted) return;
+        if (!session.authenticated || !session.device_id) { invalidate(); return; }
+        if (ownDeviceId && ownDeviceId !== session.device_id) {
+          resetReceiver();
+          signal = lifetime.signal;
+          notify("identity", session);
+        }
+        initialDeviceId = session.device_id;
       }
-      const session = await result.json();
-      if (signal.aborted) return;
-      if (!session.authenticated || typeof session.device_id !== "string" || !session.device_id) {
-        if (ownDeviceId) resetReceiver();
-        retry(); return;
-      }
-      if (ownDeviceId && ownDeviceId !== session.device_id) {
-        resetReceiver();
-        signal = lifetime.signal;
-      }
-      ownDeviceId = session.device_id;
+      ownDeviceId = initialDeviceId;
       await updateStatus('已授权电脑，正在连接实时消息');
       if (signal.aborted) return;
       if (!pollTimer) {
         await pollNewMessages();
         if (signal.aborted) return;
-        pollTimer = setInterval(() => { void pollNewMessages(); }, 4000);
+        pollTimer = setInterval(() => {
+          // Use the socket in normal operation. Check REST more frequently
+          // during a disconnect so clipboard delivery can still recover.
+          if (!connected || ++ticks >= 5) { ticks = 0; void pollNewMessages(); }
+        }, 4000);
       }
       const url = new URL("/ws", location.href);
       url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
       socket = new WebSocket(url.toString());
-      socket.onopen = () => { void updateStatus('WebSocket 已连接，等待新消息'); };
+      socket.onopen = () => {
+        if (signal.aborted) return;
+        connected = true;
+        notify("connection", true);
+        void pollNewMessages();
+        void updateStatus('WebSocket 已连接，等待新消息');
+      };
       socket.onmessage = event => {
         if (signal.aborted) return;
         try {
@@ -208,30 +239,64 @@
           if (packet.type === "message.created") void onCreated(packet.data);
           if (packet.type === "device.replaced" ||
               (["device.revoked", "device.expired"].includes(packet.type) && packet.data?.id === ownDeviceId)) {
-            resetReceiver();
-            retry();
+            invalidate();
+            return;
           }
+          if (polling && ["message.created", "message.updated", "message.deleted", "file.expired", "device.updated"].includes(packet.type)) {
+            // Do not let an older in-flight REST snapshot undo this live event.
+            snapshotEpoch++;
+            queuedRefresh = true;
+          }
+          if (packet.type === "history.changed" && packet.data?.device_id === ownDeviceId) {
+            snapshotEpoch++;
+            counter++;
+            latestInitialized = false;
+            void pollNewMessages();
+          }
+          notify(packet.type, packet.data);
         } catch (error) {console.warn("[TransDot v2] Bad WebSocket event",error);}
       };
       socket.onclose = () => {
         if (signal.aborted) return;
         socket = null;
+        connected = false;
+        notify("connection", false);
         void updateStatus('实时消息已断开，尝试重连');
         retry();
       };
       socket.onerror = () => {};
     } catch (error) {
       if (signal.aborted) return;
+      notify("connection", false);
       console.warn("[TransDot v2] Waiting for session:",error);
       retry();
     }
   }
-  window.addEventListener("pagehide",()=> {
+  function stop() {
     closed = true;
     if (timer) clearTimeout(timer);
+    timer = null;
+    notify = () => {};
     resetReceiver();
-  },{once:true});
-  const start=()=>{connect();};
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded",start,{once:true});
-  else start();
+  }
+  function refresh() {
+    if (closed) return;
+    if (!socket && timer) {
+      clearTimeout(timer);
+      timer = null;
+      void connect();
+    } else void pollNewMessages();
+  }
+  window.__transdotDesktopReceiver = {
+    start(deviceId, listener) {
+      stop();
+      closed = false;
+      notify = listener;
+      void connect(deviceId);
+    },
+    stop,
+    refresh,
+  };
+  window.addEventListener("online", refresh);
+  window.addEventListener("pagehide", stop, {once:true});
 })();
