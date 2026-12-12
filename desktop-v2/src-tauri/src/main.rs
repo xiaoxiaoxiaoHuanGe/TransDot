@@ -322,6 +322,17 @@ fn open_quick(app: &AppHandle) -> Result<(), String> {
     open_panel(app)
 }
 
+fn toggle_quick(app: &AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("remote") {
+        if panel::shortcut_should_dismiss(&window)? {
+            // Same path as Esc: preserve the mounted editor and restore focus.
+            panel::dismiss(&window);
+            return Ok(());
+        }
+    }
+    open_quick(app)
+}
+
 fn open_settings(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("settings") {
         window.show().map_err(|e| e.to_string())?;
@@ -403,7 +414,13 @@ fn main() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
-                    if event.state == ShortcutState::Pressed { let _ = open_quick(app); }
+                    // Registered shortcuts use the Windows no-repeat default.
+                    // Only the press toggles; release must not undo the change.
+                    if event.state == ShortcutState::Pressed {
+                        if let Err(error) = toggle_quick(app) {
+                            record_status(app, &format!("快发窗切换失败：{error}"));
+                        }
+                    }
                 })
                 .build(),
         )

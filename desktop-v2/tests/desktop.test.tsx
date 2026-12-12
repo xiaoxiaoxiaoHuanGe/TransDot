@@ -379,6 +379,25 @@ test('a native hotkey refreshes from the current connection and never spawns ano
   assert.ok(host.querySelectorAll('[data-record]').length <= 2)
 })
 
+test('a second hotkey press hides without sending and reopening keeps the unsent draft and connection', async () => {
+  await mount()
+  await mode(true)
+  await enterText('稍后再发')
+  assert.match(byLabel('收起快发窗')!.title, /Ctrl\+Alt\+T/)
+  panel.quick = false
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('tdot-panel', { detail: { ...panel, focus: false } }))
+  })
+  assert.equal(refreshed, 1)
+  assert.equal(written.length, 0)
+  await mode(true)
+  assert.equal(input().value, '稍后再发')
+  assert.equal(document.activeElement, input())
+  assert.equal(starts, 1)
+  assert.equal(stopped, 0)
+  assert.equal(refreshed, 2)
+})
+
 test('a full-window menu cannot grab the keyboard from a new quick invocation', async () => {
   await mount()
   await click('更多操作')

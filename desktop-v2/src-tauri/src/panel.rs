@@ -27,6 +27,22 @@ struct Layout {
 #[derive(Default)]
 pub struct Panel(Mutex<Layout>);
 
+impl Layout {
+    fn dismiss_on_shortcut(&self, visible: bool, minimized: bool) -> bool {
+        self.ready && self.quick && visible && !minimized
+    }
+}
+
+pub fn shortcut_should_dismiss(window: &WebviewWindow) -> Result<bool, String> {
+    // Query the OS before taking the layout lock. A minimized window can still
+    // be marked visible on Windows and should be brought back, not hidden.
+    let visible = window.is_visible().map_err(|e| e.to_string())?;
+    let minimized = window.is_minimized().map_err(|e| e.to_string())?;
+    let panel = window.state::<Panel>();
+    let layout = panel.0.lock().map_err(|e| e.to_string())?;
+    Ok(layout.dismiss_on_shortcut(visible, minimized))
+}
+
 pub fn dark_mode(app: &AppHandle) -> Option<bool> {
     let panel = app.state::<Panel>();
     let dark = panel.0.lock().ok()?.dark;
@@ -308,6 +324,19 @@ pub async fn panel_action(window: WebviewWindow, app: AppHandle, state: tauri::S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_only_dismisses_a_visible_quick_panel() {
+        let mut layout = Layout { ready: true, pinned: true, ..Default::default() };
+        assert!(!layout.dismiss_on_shortcut(true, false), "main panel opens quick send");
+        assert!(!layout.dismiss_on_shortcut(false, false), "tray opens quick send");
+        layout.quick = true;
+        assert!(layout.dismiss_on_shortcut(true, false), "second press dismisses quick send");
+        assert!(!layout.dismiss_on_shortcut(true, true), "minimized panel should restore");
+        assert!(!layout.dismiss_on_shortcut(false, false), "hidden panel should reopen");
+        layout.ready = false;
+        assert!(!layout.dismiss_on_shortcut(true, false), "pairing stays accessible");
+    }
 
     #[test]
     fn only_the_installed_entry_can_issue_panel_commands() {

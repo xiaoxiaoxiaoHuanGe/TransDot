@@ -58,7 +58,7 @@ input:focus-visible,button:focus-visible{outline:2px solid #5590f1;outline-offse
       <input id="shortcut" type="text" readonly aria-label="录制快捷键" title="点击后按下新组合键">
       <button id="capture">录制</button>
     </div>
-    <output id="shortcutStatus" aria-live="polite">唤起快发窗，按 Esc 返回原软件。</output>
+    <output id="shortcutStatus" aria-live="polite">按一次打开快发窗，再按一次收起。也可按 Esc。</output>
   </section>
   <section class="group">
     <label class="option">
@@ -82,7 +82,7 @@ function report(id,text,failed=false){
   el(id).textContent=text
   el(id).classList.toggle('failure',failed)
 }
-function finish(text='唤起快发窗，按 Esc 返回原软件。',error=false){
+function finish(text='按一次打开快发窗，再按一次收起。也可按 Esc。',error=false){
   recording=false
   el('shortcut').value=shortcut.replace('Super','Win')
   el('capture').textContent='录制'

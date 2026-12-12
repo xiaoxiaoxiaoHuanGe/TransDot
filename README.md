@@ -17,9 +17,9 @@
 
 ---
 
-TransDot 是自托管的 **Android、Windows 和 Web 文字同步与文件传输工具**。在任一端主动发送文字，其他已连接设备同步显示。手机和网页可点一下复制，[Windows 客户端](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.2.0) 还可自动复制手机和可信网页发送的新文字。
+TransDot 是自托管的 **Android、Windows 和 Web 文字同步与文件传输工具**。在任一端主动发送文字，其他已连接设备同步显示。手机和网页可点一下复制，[Windows 客户端](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.2.1) 还可自动复制手机和可信网页发送的新文字。
 
-Windows 使用[独立单栏面板](desktop-v2/README.md)管理最近记录。按 `Ctrl + Alt + T` 在当前软件上方打开快发窗，输入或粘贴文字后按 `Enter` 发送，按 `Esc` 收起。
+Windows 使用[独立单栏面板](desktop-v2/README.md)管理最近记录。按 `Ctrl + Alt + T` 在当前软件上方打开快发窗，输入或粘贴文字后按 `Enter` 发送。再按一次快捷键或按 `Esc` 即可收起并保留未发草稿。
 消息、SQLite 数据库和上传文件保存在你的服务器；设备通过二维码配对，无需注册第三方账号。
 
 ## 可以做什么

@@ -95,7 +95,7 @@ export function TitleBar({
       <Tool
         icon={X}
         label={panel.quick ? '收起快发窗' : '隐藏到托盘'}
-        hint="收起 · Esc"
+        hint={panel.quick ? '收起 · ' + panel.shortcut.replace('Super', 'Win') + ' / Esc' : '收起 · Esc'}
         className="close"
         onClick={() => act('hide')}
       />

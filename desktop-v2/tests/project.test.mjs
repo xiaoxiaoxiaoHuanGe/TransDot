@@ -22,9 +22,9 @@ test('the remote WebView selects a stable per-user profile before navigation', (
   assert.doesNotMatch(profiles, /read_dir\(/, 'never choose from previous Windows logons')
 })
 test('desktop version is consistent across installer, Rust binary and package', () => {
-  assert.equal(JSON.parse(read('package.json')).version, '2.2.0')
-  assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, '2.2.0')
-  assert.match(read('src-tauri/Cargo.toml'), /^version = "2\.2\.0"\s*$/m)
+  assert.equal(JSON.parse(read('package.json')).version, '2.2.1')
+  assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, '2.2.1')
+  assert.match(read('src-tauri/Cargo.toml'), /^version = "2\.2\.1"\s*$/m)
 })
 test('Tauri uses system WebView2 instead of embedded Chromium',()=>{
  const config=JSON.parse(read('src-tauri/tauri.conf.json'))
@@ -92,7 +92,7 @@ test('desktop uses a packaged UI with a native quick mode and no remote homepage
   assert.doesNotMatch(main,/WebviewUrl::External|1160\.0|720\.0, 500\.0/)
   assert.match(main,/\.decorations\(false\)/)
   assert.match(main,/\.disable_drag_drop_handler\(\)/)
-  assert.match(main,/ShortcutState::Pressed[\s\S]*?open_quick/)
+  assert.match(main,/fn toggle_quick\(app: &AppHandle\)/)
   assert.match(main,/\.on_page_load/)
   const native=read('src-tauri/src/panel.rs')
   assert.match(native,/include_bytes!.*client\.html/)
@@ -104,6 +104,16 @@ test('desktop uses a packaged UI with a native quick mode and no remote homepage
   const js=read('src-tauri/src/inject.js')
   assert.match(js,/pollNewMessages/)
   assert.match(js,/latestInitialized/)
+})
+
+test('only the global shortcut toggles; tray and second instance still open quick send',()=>{
+  const main=read('src-tauri/src/main.rs')
+  const handler=main.slice(main.indexOf('.with_handler('), main.indexOf('.invoke_handler('))
+  assert.match(handler,/event\.state == ShortcutState::Pressed\s*\{[^{}]*toggle_quick\(app\)/)
+  assert.doesNotMatch(handler,/ShortcutState::Released|open_quick\(app\)/)
+  assert.match(main,/"quick" => \{ let _ = open_quick\(app\)/)
+  assert.match(main,/arg == "--quick"\) \{\s*let _ = open_quick\(app\)/)
+  assert.match(read('ui/index.html'),/再按一次收起/)
 })
 
 test('remote bridge self-test helper stays out of the tray menu',()=>{
