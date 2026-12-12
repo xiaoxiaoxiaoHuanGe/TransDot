@@ -11,9 +11,20 @@ test('the first Tauri plugin handles repeat launches by opening the existing pan
   assert.match(main, /window\.unminimize\(\)/)
 })
 
-test('the remote WebView uses the Windows logon profile before navigation', () => {
+test('the remote WebView selects a stable per-user profile before navigation', () => {
   const main = read('src-tauri/src/main.rs')
   assert.match(main, /\.data_directory\(session_profile::directory\(app\)\?\)/)
+  const profiles = read('src-tauri/src/session_profile.rs')
+  assert.match(profiles, /app_local_data_dir\(\)/)
+  assert.match(profiles, /if !legacy\.is_dir\(\) \{\s*return Ok\(root\.to_path_buf\(\)\)/,
+    'v2.0.4 used the application data root, retaining its existing EBWebView profile')
+  assert.match(profiles, /join\("webview-profile-v1"\)/)
+  assert.doesNotMatch(profiles, /read_dir\(/, 'never choose from previous Windows logons')
+})
+test('desktop version is consistent across installer, Rust binary and package', () => {
+  assert.equal(JSON.parse(read('package.json')).version, '2.1.0')
+  assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, '2.1.0')
+  assert.match(read('src-tauri/Cargo.toml'), /^version = "2\.1\.0"\s*$/m)
 })
 test('Tauri uses system WebView2 instead of embedded Chromium',()=>{
  const config=JSON.parse(read('src-tauri/tauri.conf.json'))

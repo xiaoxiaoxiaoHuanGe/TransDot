@@ -4,12 +4,16 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 
 const script = fs.readFileSync(new URL('../src-tauri/src/inject.js', import.meta.url), 'utf8')
+const settle = () => new Promise(resolve => setImmediate(resolve))
+const phoneText = id => ({id, type:'text', source_device_id:'phone-1', text_content:id})
 
 async function createMockReceiver() {
   const calls = []
   const sockets = []
+  const server = {deviceId:'own-desktop', nextPage:null}
   let latestMessages = []
   let pollCallback = null
+  let retryCallback = null
   const location = {
     origin: 'https://transdot.example.com:9004',
     href: 'https://transdot.example.com:9004/',
@@ -17,7 +21,8 @@ async function createMockReceiver() {
   }
   class FakeWebSocket {
     constructor(url) { this.url = url; sockets.push(this) }
-    close() { this.onclose?.() }
+    close() { this.closed = true; this.onclose?.() }
+    receive(type, data) { this.onmessage?.({data:JSON.stringify({type, data})}) }
   }
   const page = {
     location,
@@ -33,14 +38,22 @@ async function createMockReceiver() {
   const document = {readyState: 'complete',getElementById() {return null}}
   const environment = {
     window: page, location, document, WebSocket: FakeWebSocket,
-    URL, setTimeout, clearTimeout, console,
+    URL, AbortController, console,
+    setTimeout(callback) { retryCallback = callback; return 1 },
+    clearTimeout() { retryCallback = null },
     setInterval(callback) { pollCallback = callback; return 1 },
-    clearInterval() {},
+    clearInterval() { pollCallback = null },
     fetch: async path => {
+      if (!server.deviceId) return {ok:false, status:401}
       if (path === '/api/v1/auth/session') {
-        return {ok:true,json:async()=>({authenticated:true,device_id:'own-desktop'})}
+        return {ok:true,json:async()=>({authenticated:true,device_id:server.deviceId})}
       }
       assert.equal(path, '/api/v1/messages?limit=50')
+      if (server.nextPage) {
+        const nextPage = server.nextPage
+        server.nextPage = null
+        return nextPage
+      }
       return {ok:true,json:async()=>({messages:latestMessages})}
     },
   }
@@ -48,8 +61,111 @@ async function createMockReceiver() {
   for(let n=0;n<5;n++) await new Promise(resolve=>setImmediate(resolve))
   assert.equal(sockets.length,1,'paired session starts realtime listener')
   assert.match(sockets[0].url, /^wss:\/\//)
-  return {calls,sockets,page, setLatestMessages: items=>{ latestMessages = items }, poll:()=>pollCallback?.()}
+  return {
+    calls, sockets, page, server, setLatestMessages: items=>{ latestMessages = items },
+    get polling() { return !!pollCallback },
+    copies: () => calls.filter(x => x.name === 'copy_text').map(x => x.args.text),
+    poll: async () => { pollCallback?.(); await settle() },
+    retry: async () => { const fn = retryCallback; retryCallback = null; fn(); await settle() },
+  }
 }
+
+test('revoking a different browser leaves the clipboard socket connected', async () => {
+  const r = await createMockReceiver()
+  r.sockets[0].receive('device.revoked', {id:'other-desktop'})
+  assert.ok(!r.sockets[0].closed)
+})
+
+test('temporary browser messages never replace trusted clipboard text via socket or polling', async () => {
+  const r = await createMockReceiver()
+  const browser = (id, mode) => ({
+    id, type:'text', source_device_type:'windows_browser', source_device_id:'other-browser',
+    source_authorization_mode:mode, text_content:id,
+  })
+  r.sockets[0].receive('message.created', browser('trusted', 'trusted'))
+  r.sockets[0].receive('message.created', browser('manual', 'temporary'))
+  await settle()
+  r.setLatestMessages([browser('polled', 'temporary')])
+  await r.poll()
+  assert.deepEqual(r.copies(), ['trusted'])
+  r.sockets[0].receive('message.created', {...phoneText('mobile'), source_device_type:'android_master'})
+  await settle()
+  assert.deepEqual(r.copies(), ['trusted', 'mobile'])
+})
+
+test('temporary images and unknown authorization modes do not reach native clipboard handling', async () => {
+  const r = await createMockReceiver()
+  r.sockets[0].receive('message.created', {...phoneText('img'), type:'image', source_authorization_mode:'temporary'})
+  r.sockets[0].receive('message.created', {...phoneText('unrecognized'), source_authorization_mode:'unknown'})
+  await settle()
+  assert.equal(r.calls.filter(x => x.name === 'clipboard_enabled').length, 0)
+})
+
+test('only this receiver’s expiry stops the session and requires a new baseline', async () => {
+  const r = await createMockReceiver()
+  r.sockets[0].receive('device.expired', {id:'other-browser'})
+  assert.ok(r.polling)
+  r.sockets[0].receive('device.expired', {id:r.server.deviceId})
+  assert.equal(r.polling, false)
+  r.server.deviceId = 'new-desktop'
+  r.setLatestMessages([phoneText('history')])
+  await r.retry()
+  await r.poll()
+  assert.deepEqual(r.copies(), [])
+  r.sockets[1].receive('message.created', phoneText('new'))
+  await settle()
+  assert.deepEqual(r.copies(), ['new'])
+})
+
+test('own revocation stops polling and cancels a pending clipboard write', async () => {
+  const r = await createMockReceiver()
+  r.sockets[0].receive('message.created', phoneText('pending'))
+  r.sockets[0].receive('device.revoked', {id:r.server.deviceId})
+  await settle()
+  assert.deepEqual(r.copies(), [])
+  assert.ok(r.sockets[0].closed)
+  assert.equal(r.polling, false)
+})
+
+test('a 401 from message polling suspends the old receiver until reauthorization', async () => {
+  const r = await createMockReceiver()
+  r.server.deviceId = null
+  await r.poll()
+  assert.equal(r.polling, false)
+  assert.ok(r.sockets[0].closed)
+  await r.retry()
+  assert.equal(r.sockets.length, 1)
+  r.server.deviceId = 'new-desktop'
+  await r.retry()
+  assert.equal(r.sockets.length, 2)
+  assert.ok(r.polling)
+})
+
+test('re-pairing discards in-flight pages from the revoked session', async () => {
+  const r = await createMockReceiver()
+  let finish
+  r.server.nextPage = new Promise(resolve => { finish = resolve })
+  await r.poll()
+  r.sockets[0].receive('device.revoked', {id:r.server.deviceId})
+  r.server.deviceId = 'new-desktop'
+  await r.retry()
+  finish({ok:true, json:async()=>({messages:[phoneText('old')]})})
+  await settle()
+  assert.deepEqual(r.copies(), [])
+})
+
+test('changed identity after a missed revocation seeds history before receiving new text', async () => {
+  const r = await createMockReceiver()
+  r.sockets[0].close()
+  r.server.deviceId = 'new-desktop'
+  r.setLatestMessages([phoneText('history')])
+  await r.retry()
+  await r.poll()
+  assert.deepEqual(r.copies(), [])
+  r.sockets[1].receive('message.created', phoneText('fresh'))
+  await settle()
+  assert.deepEqual(r.copies(), ['fresh'])
+})
 
 test('Android text message really invokes the native clipboard command',async()=>{
   const {calls,sockets} = await createMockReceiver()

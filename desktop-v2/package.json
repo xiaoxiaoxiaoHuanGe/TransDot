@@ -1,6 +1,6 @@
 {
   "name": "transdot-desktop-tauri",
-  "version": "2.0.5",
+  "version": "2.1.0",
   "private": true,
   "description": "Lightweight TransDot desktop receiver using Windows WebView2",
   "scripts": {

@@ -10,6 +10,7 @@
   let closed = false;
   let timer = null;
   let ownDeviceId = "";
+  let lifetime = new AbortController();
   let counter = 0;
   let pollTimer = null;
   let polling = false;
@@ -24,7 +25,7 @@
   // This validates remote page JS -> Tauri command -> Windows clipboard.
   window.__transdotDesktopTest = async () => {
     try {
-      await invoke('copy_text', {text:'TransDot v2.0.3：桌面消息接收链路测试成功'});
+      await invoke('copy_text', {text:'TransDot 桌面消息接收链路测试成功'});
       await updateStatus('桌面网页到 Windows 剪贴板的调用链路测试成功');
     } catch (error) {
       await updateStatus('桌面消息链路测试失败：' + String(error).slice(0,120));
@@ -37,6 +38,20 @@
   function retry() {
     if (closed || timer) return;
     timer = setTimeout(() => { timer = null; connect(); }, 2300);
+  }
+  // A new pairing in the same WebView must not inherit the old clipboard queue.
+  function resetReceiver() {
+    lifetime.abort();
+    lifetime = new AbortController();
+    counter++;
+    ownDeviceId = "";
+    seen.clear();
+    latestInitialized = false;
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+    polling = false;
+    socket?.close();
+    socket = null;
   }
   function safeImagePath(value) {
     try {
@@ -68,26 +83,30 @@
   async function onCreated(message) {
     if (!message || typeof message.id !== "string" || !["text", "image"].includes(message.type) ||
         message.source_device_id === ownDeviceId || seen.has(message.id)) return;
+    // Servers predating temporary access omit this field. Never let a
+    // temporary sender overwrite or cancel a pending trusted clipboard write.
+    if (message.source_authorization_mode !== undefined &&
+        message.source_authorization_mode !== "trusted") return;
     if (seen.size > 1024) seen.clear();
     seen.add(message.id);
     const requestId = ++counter;
+    const {signal} = lifetime;
     await updateStatus('收到新' + (message.type === 'text' ? '文字' : '图片') + '，准备写入');
     try {
       if (!await invoke("clipboard_enabled")) {
         await updateStatus('收到消息，但自动复制已暂停或来源校验失败');
         return;
       }
+      if (requestId !== counter) return;
       if (message.type === "text" && typeof message.text_content === "string") {
-        if (requestId === counter) {
-          await invoke("copy_text", {text: message.text_content});
-          await updateStatus('最新文字已写入 Windows 剪贴板');
-        }
+        await invoke("copy_text", {text: message.text_content});
+        await updateStatus('最新文字已写入 Windows 剪贴板');
       } else if (message.type === "image" &&
                  message.file?.status === "available" &&
                  message.file?.size_bytes <= 12*1024*1024) {
         const path = safeImagePath(message.file.download_url);
         if (!path) return;
-        const response = await fetch(path, {credentials:"same-origin",cache:"no-store"});
+        const response = await fetch(path, {credentials:"same-origin",cache:"no-store",signal});
         if (!response.ok) return;
         const blob = await response.blob();
         if (blob.size > 12*1024*1024 || !blob.type.startsWith("image/")) return;
@@ -98,6 +117,7 @@
         }
       }
     } catch (error) {
+      if (signal.aborted) return;
       console.warn("[TransDot v2] Clipboard sync error:",error);
       await updateStatus('剪贴板操作失败: ' + String(error).slice(0,180));
     }
@@ -107,13 +127,17 @@
   // The first successful fetch only seeds IDs: no historical clipboard writes.
   async function pollNewMessages() {
     if (closed || polling || !ownDeviceId) return;
+    const {signal} = lifetime;
     polling = true;
     try {
       const response = await fetch('/api/v1/messages?limit=50', {
-        credentials: 'same-origin', cache: 'no-store'
+        credentials: 'same-origin', cache: 'no-store', signal
       });
+      if (signal.aborted) return;
+      if (response.status === 401) { resetReceiver(); retry(); return; }
       if (!response.ok) throw new Error('消息校验 HTTP ' + response.status);
       const page = await response.json();
+      if (signal.aborted) return;
       if (!Array.isArray(page.messages)) throw new Error('消息列表格式无效');
       const sorted = page.messages.slice().sort((a,b) =>
         Date.parse(a.created_at || '') - Date.parse(b.created_at || ''));
@@ -125,9 +149,10 @@
         for (const message of sorted) void onCreated(message);
       }
     } catch (error) {
+      if (signal.aborted) return;
       await updateStatus('消息校验失败：' + String(error).slice(0,120));
     } finally {
-      polling = false;
+      if (!signal.aborted) polling = false;
     }
   }
   async function connect() {
@@ -144,16 +169,32 @@
       retry();
       return;
     }
+    let {signal} = lifetime;
     try {
       const result = await fetch("/api/v1/auth/session",
-        {credentials:"same-origin",cache:"no-store"});
-      if (!result.ok) { await updateStatus('等待设备授权: HTTP ' + result.status); retry();return;}
+        {credentials:"same-origin",cache:"no-store",signal});
+      if (signal.aborted) return;
+      if (!result.ok) {
+        if (result.status === 401 && ownDeviceId) resetReceiver();
+        await updateStatus('等待设备授权: HTTP ' + result.status);
+        retry(); return;
+      }
       const session = await result.json();
-      if (!session.authenticated || typeof session.device_id !== "string") {retry();return;}
+      if (signal.aborted) return;
+      if (!session.authenticated || typeof session.device_id !== "string" || !session.device_id) {
+        if (ownDeviceId) resetReceiver();
+        retry(); return;
+      }
+      if (ownDeviceId && ownDeviceId !== session.device_id) {
+        resetReceiver();
+        signal = lifetime.signal;
+      }
       ownDeviceId = session.device_id;
       await updateStatus('已授权电脑，正在连接实时消息');
+      if (signal.aborted) return;
       if (!pollTimer) {
         await pollNewMessages();
+        if (signal.aborted) return;
         pollTimer = setInterval(() => { void pollNewMessages(); }, 4000);
       }
       const url = new URL("/ws", location.href);
@@ -161,28 +202,34 @@
       socket = new WebSocket(url.toString());
       socket.onopen = () => { void updateStatus('WebSocket 已连接，等待新消息'); };
       socket.onmessage = event => {
+        if (signal.aborted) return;
         try {
           const packet = JSON.parse(event.data);
           if (packet.type === "message.created") void onCreated(packet.data);
-          if (["device.revoked","device.replaced"].includes(packet.type)) socket?.close();
+          if (packet.type === "device.replaced" ||
+              (["device.revoked", "device.expired"].includes(packet.type) && packet.data?.id === ownDeviceId)) {
+            resetReceiver();
+            retry();
+          }
         } catch (error) {console.warn("[TransDot v2] Bad WebSocket event",error);}
       };
       socket.onclose = () => {
+        if (signal.aborted) return;
         socket = null;
         void updateStatus('实时消息已断开，尝试重连');
         retry();
       };
       socket.onerror = () => {};
     } catch (error) {
+      if (signal.aborted) return;
       console.warn("[TransDot v2] Waiting for session:",error);
       retry();
     }
   }
   window.addEventListener("pagehide",()=> {
-    closed = true; counter++;
+    closed = true;
     if (timer) clearTimeout(timer);
-    if (pollTimer) clearInterval(pollTimer);
-    socket?.close(); socket=null;
+    resetReceiver();
   },{once:true});
   const start=()=>{connect();};
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded",start,{once:true});
