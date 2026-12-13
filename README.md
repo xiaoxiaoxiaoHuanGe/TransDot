@@ -1,6 +1,6 @@
 <h1 align="center">TransDot</h1>
 
-<p align="center">在自己的服务器上，连接手机与浏览器的文字、图片和文件。</p>
+<p align="center">在 Android、Windows 和网页之间同步文字、图片和文件，同一局域网内可直接快传。</p>
 
 <p align="center">
   <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/xiaoxiaoxiaoHuanGe/TransDot?style=flat-square"></a>
@@ -9,18 +9,21 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/latest">下载 Android APP</a> ·
+  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/latest">下载 Android 版</a> ·
+  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.3.0">下载 Windows 版</a> ·
   <a href="#快速开始">快速开始</a> ·
+  <a href="#局域网快传">局域网快传</a> ·
   <a href="docs/USAGE.md">部署与使用</a> ·
   <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/issues">反馈问题</a>
 </p>
 
 ---
 
-TransDot 是自托管的 **Android、Windows 和 Web 文字同步与文件传输工具**。在任一端主动发送文字，其他已连接设备同步显示。手机和网页可点一下复制，[Windows 客户端](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.3.0) 还可自动复制手机和可信网页发送的新文字。
+TransDot 是自托管的**三端文字同步与文件传输工具**。在任一端主动发送文字，其他已连接设备同步显示。手机和网页可点一下复制，Windows 还可自动复制手机和可信网页发送的新文字。
 
 Windows 使用[独立单栏面板](desktop-v2/README.md)管理最近记录。按 `Ctrl + Alt + T` 在当前软件上方打开快发窗，输入或粘贴文字后按 `Enter` 发送。再按一次快捷键或按 `Esc` 即可收起并保留未发草稿。
-消息、SQLite 数据库和上传文件保存在你的服务器；设备通过二维码配对，无需注册第三方账号。
+
+设备通过二维码配对，无需注册第三方账号。共享时间线中的消息、上传文件和 SQLite 数据库保存在你的服务器上。
 
 ## 可以做什么
 
@@ -28,13 +31,11 @@ Windows 使用[独立单栏面板](desktop-v2/README.md)管理最近记录。按
 | --- | --- |
 | 💬 共享时间线 | 收发文字、图片和文件，全文搜索并定位上下文 |
 | Android 消息操作 | 点文字复制，长按选中并编辑，点其他消息多选，再长按另一条选中整段 |
-| 📂 批量传输 | Web 支持选择、拖放和粘贴文件；Android 支持多文件及默认保存目录 |
+| 📂 批量传输 | Web 支持选择、拖放和粘贴文件，Android 支持多文件及默认保存目录 |
 | 🔗 设备配对 | 首次扫码初始化，授权多个浏览器，查看及撤销设备权限 |
 | 📱 重绑手机 | 已授权 Web 生成重绑二维码，APP 重装后恢复连接并轮换旧凭据 |
-| ⚡ 局域网快传 | 手机自动发现在线电脑，Windows 后台接收并保存到系统「下载」。也支持 Chrome 和 Edge |
+| ⚡ [局域网快传](#局域网快传) | 手机自动发现在线电脑，Windows 在后台接收，文件直接存入系统「下载」 |
 | 💾 备份恢复 | Linux 宿主机脚本创建一致性备份，恢复前验证并保留安全备份 |
-
-云端时间线使用服务器存储；局域网快传只经服务器交换信令，文件内容直接在设备之间传输。
 
 ## 快速开始
 
@@ -84,6 +85,31 @@ curl --fail http://127.0.0.1:5757/healthz
 默认最多同时授权 10 个浏览器，二维码默认有效期 120 秒，仅可使用一次。授权失效时，在电脑上点“重新连接”，用手机扫描新码确认。
 APP 重装后，可从已授权 Web 点击“重新绑定手机”，详见 [重绑步骤](docs/USAGE.md#app-重装后重新绑定)。
 
+## 局域网快传
+
+**电脑留在托盘，手机就能发文件。** 给自己的 Windows 电脑「长期信任」授权后，保持客户端运行即可。收到的文件默认保存在系统「下载」，重名自动编号。
+
+两端需登录同一个 TransDot 服务，并连接到能互相访问的局域网。自动发现和后台接收需要新版服务端、[Android 1.6.0](docs/releases/v1.6.0.md) 或更高版本。电脑端可用 [Windows 2.3.0](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.3.0) 或更高版本，也可在 Chrome 或 Edge 中保持网页版打开。
+
+1. 在手机时间线顶部点 **「快传」**。只有一台可信电脑在线时会自动连接。出现多台时，点目标电脑旁的「连接」。临时电脑须先打开快传页，再由手机点选。
+2. 手机上点 **「选择文件」** 即可发送。要发回手机，在电脑快传页选择或拖入文件。两端都能查看进度和速度，发送方可重试失败或已取消的任务。
+3. 要换设备，先完成或取消队列中的任务，再在手机点 **「切换电脑」**。断线后，未发完的文件不会自动转发到另一台电脑。
+
+| 接收端 | 默认保存位置 | 可选操作 |
+| --- | --- | --- |
+| Windows | 系统「下载」 | 点文件夹图标打开下载位置，也可更改或恢复默认目录 |
+| Chrome / Edge | 浏览器设置的下载位置 | 若自动下载受限，点文件旁的「手动保存」 |
+| Android 10 及以上 | `Download/TransDot` | 已选过目录的手机继续使用原目录 |
+| Android 6–9 | 用户指定的目录 | 首次接收前点「选择接收文件夹」 |
+
+> [!TIP]
+> 电脑升级后默认使用系统或浏览器的下载位置。若想沿用旧版要求选择的文件夹，在快传页重新选择一次即可。
+
+快传采用分批读写和预读来减少大文件传输时的等待。服务器只负责交换连接信息，文件直接在设备间传输，不进入共享时间线。
+每批最多 **20 个文件**，单个最大 **2 GiB**。接收端校验文件大小和 SHA-256，取消或校验失败时清理未完成文件。断线后需重新发送，不会自动改走云端。
+
+如果能发现电脑却连不上，请检查访客网络、AP 隔离、VPN 或防火墙是否阻止了设备互访，再点「重新连接」。更多说明见[局域网快传使用指南](docs/USAGE.md#局域网快传)。
+
 ## 存储与使用边界
 
 > [!IMPORTANT]
@@ -91,8 +117,7 @@ APP 重装后，可从已授权 Web 点击“重新绑定手机”，详见 [重
 
 - 数据卷为 `transfer-assistant-data`，对应容器 `/app/data`；更新保留数据与设备授权。
 - 云端默认单文件 300 MiB、单批 500 MiB / 20 个文件，文件池 1 GiB；图片和附件默认保留 30 天。
-- 局域网快传单文件最多 2 GiB、单批 20 个文件，完成后校验 SHA-256；不支持续传或云端回退。
-- 快传使用 Host ICE，不使用 STUN/TURN；访客网络、AP 隔离、VPN 和防火墙可能阻止直连。
+- 局域网快传通过 WebRTC 直连，仅使用 Host ICE，不使用 STUN/TURN。
 - Android 在后台关闭时间线 WebSocket，回到前台重新同步；不承诺 APP 关闭时实时接收消息。
 - `.env`、设备凭据和备份含私有信息，不应上传公开仓库。备份包含消息、文件及部分 Token 哈希，需妥善保管。
 
