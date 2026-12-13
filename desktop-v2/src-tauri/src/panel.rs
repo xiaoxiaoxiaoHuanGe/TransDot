@@ -31,6 +31,19 @@ impl Layout {
     fn dismiss_on_shortcut(&self, visible: bool, minimized: bool) -> bool {
         self.ready && self.quick && visible && !minimized
     }
+
+    /// Returns whether the native window needs to be laid out before showing.
+    fn prepare_mode(&mut self, quick: bool, visible: bool, current: Option<Bounds>) -> bool {
+        if self.quick == quick {
+            // Reopen on the cursor's monitor without replacing the saved main bounds.
+            return quick && !visible;
+        }
+        if quick {
+            self.main = current;
+        }
+        self.quick = quick;
+        true
+    }
 }
 
 pub fn shortcut_should_dismiss(window: &WebviewWindow) -> Result<bool, String> {
@@ -204,16 +217,13 @@ pub fn fit_initial(window: &WebviewWindow) {
 fn switch(window: &WebviewWindow, quick: bool, previous: Option<(usize, u32)>) -> tauri::Result<()> {
     let app = window.app_handle();
     let state = app.state::<Panel>();
+    let visible = window.is_visible()?;
     let original = if quick { window.outer_position().ok().zip(window.inner_size().ok()) } else { None };
     let (restore, pinned) = {
         let mut layout = state.0.lock().unwrap_or_else(|e| e.into_inner());
         if quick && previous.is_some() { layout.previous = previous; }
         if !quick { layout.previous = None; }
-        if layout.quick == quick { return Ok(()); }
-        layout.quick = quick;
-        if quick {
-            layout.main = original;
-        }
+        if !layout.prepare_mode(quick, visible, original) { return Ok(()); }
         (layout.main, layout.pinned)
     };
     if quick {
@@ -251,7 +261,9 @@ pub fn present(window: &WebviewWindow, quick: bool) -> Result<(), String> {
     let state = app.state::<Panel>();
     let quick = quick && state.0.lock().map_err(|e| e.to_string())?.ready;
     let previous = if quick { foreground() } else { None };
-    window.unminimize().ok();
+    if window.is_minimized().map_err(|e| e.to_string())? {
+        window.unminimize().map_err(|e| e.to_string())?;
+    }
     switch(window, quick, previous).map_err(|e| e.to_string())?;
     window.set_always_on_top(quick || snapshot(app, false).pinned).ok();
     window.show().map_err(|e| e.to_string())?;
@@ -265,10 +277,9 @@ pub fn dismiss(window: &WebviewWindow) {
     let state = app.state::<Panel>();
     let previous = state.0.lock().ok().and_then(|mut layout| layout.previous.take());
     let focused = window.is_focused().unwrap_or(false);
+    // Windows still composites the window during its hide animation. Leave
+    // the quick layout untouched until present() selects the next mode.
     window.hide().ok();
-    // Restore the full bounds off screen so the next tray launch is predictable.
-    let _ = switch(window, false, None);
-    notify(app, false);
     if focused { restore_foreground(previous); }
 }
 
@@ -337,6 +348,23 @@ mod tests {
         assert!(!layout.dismiss_on_shortcut(false, false), "hidden panel should reopen");
         layout.ready = false;
         assert!(!layout.dismiss_on_shortcut(true, false), "pairing stays accessible");
+    }
+
+    #[test]
+    fn reopening_hidden_quick_send_preserves_main_bounds() {
+        let mut layout = Layout { ready: true, pinned: true, ..Default::default() };
+        let main = (PhysicalPosition::new(-1310, 84), PhysicalSize::new(520, 780));
+        let compact = (PhysicalPosition::new(736, 370), PhysicalSize::new(448, 284));
+        assert!(layout.prepare_mode(true, true, Some(main)));
+        assert!(!layout.prepare_mode(true, true, Some(compact)));
+        for _ in 0..3 {
+            assert!(layout.prepare_mode(true, false, Some(compact)));
+            assert_eq!(layout.main, Some(main));
+        }
+        assert!(layout.prepare_mode(false, false, None));
+        assert_eq!(layout.main, Some(main));
+        assert!(layout.pinned);
+        assert!(!layout.prepare_mode(false, false, None));
     }
 
     #[test]

@@ -22,9 +22,9 @@ test('the remote WebView selects a stable per-user profile before navigation', (
   assert.doesNotMatch(profiles, /read_dir\(/, 'never choose from previous Windows logons')
 })
 test('desktop version is consistent across installer, Rust binary and package', () => {
-  assert.equal(JSON.parse(read('package.json')).version, '2.3.0')
-  assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, '2.3.0')
-  assert.match(read('src-tauri/Cargo.toml'), /^version = "2\.3\.0"\s*$/m)
+  assert.equal(JSON.parse(read('package.json')).version, '2.3.1')
+  assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, '2.3.1')
+  assert.match(read('src-tauri/Cargo.toml'), /^version = "2\.3\.1"\s*$/m)
 })
 test('the settings and main WebViews share background arguments for a shared Windows profile',()=>{
   const main=read('src-tauri/src/main.rs')
@@ -144,6 +144,17 @@ test('only the global shortcut toggles; tray and second instance still open quic
   assert.match(main,/"quick" => \{ let _ = open_quick\(app\)/)
   assert.match(main,/arg == "--quick"\) \{\s*let _ = open_quick\(app\)/)
   assert.match(read('ui/index.html'),/再按一次收起/)
+})
+
+test('quick dismissal leaves geometry and content in place during the Windows fade', () => {
+  const rust = read('src-tauri/src/panel.rs')
+  const dismiss = rust.slice(rust.indexOf('pub fn dismiss('), rust.indexOf('pub fn reset('))
+  assert.match(dismiss, /window\.hide\(\)/)
+  assert.doesNotMatch(dismiss, /\b(?:switch|notify|set_position|set_size|set_min_size)\(/,
+    'restoring the full panel during hide moves the fading quick window')
+  assert.match(dismiss, /restore_foreground\(previous\)/)
+  const present = rust.slice(rust.indexOf('pub fn present('), rust.indexOf('pub fn dismiss('))
+  assert.match(present, /switch\(window, quick, previous\)[\s\S]*window\.show\(\)/)
 })
 
 test('remote bridge self-test helper stays out of the tray menu',()=>{
