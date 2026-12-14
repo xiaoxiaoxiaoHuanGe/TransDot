@@ -96,6 +96,11 @@ func (s *Service) CreateBatch(ctx context.Context, sourceDeviceID string, reques
 			Kind:      item.Kind,
 			UploadURL: "/api/v1/uploads/" + uploadID,
 		}
+		if item.Kind == KindFile && IsHTMLDocument(item.Filename, item.MIMEType) {
+			// A named form part keeps document bytes separate from request fields.
+			// Old clients can still use the raw ticket URL.
+			ticket.UploadFormat = "multipart"
+		}
 		if item.Kind == KindImage {
 			ticket.ThumbnailUploadURL = ticket.UploadURL + "/thumbnail"
 		}
@@ -155,6 +160,15 @@ func (s *Service) validateItems(requested []UploadItem) ([]UploadItem, int64, er
 		return nil, 0, ErrBatchTooLarge
 	}
 	return items, total, nil
+}
+
+func IsHTMLDocument(filename, contentType string) bool {
+	t, _, _ := mime.ParseMediaType(contentType)
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".html", ".htm", ".xhtml":
+		return true
+	}
+	return t == "text/html" || t == "application/xhtml+xml"
 }
 
 func normalizeFilename(value string) (string, error) {

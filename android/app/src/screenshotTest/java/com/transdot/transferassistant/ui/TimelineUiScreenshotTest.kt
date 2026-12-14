@@ -123,6 +123,7 @@ fun TimelineMessagesDarkPreview() {
             UploadCard(
                 upload = UploadProgress("upload-1", "旅行照片.zip", 65, 100, "uploading"),
                 onRetry = PreviewNoOp,
+                onDismiss = PreviewNoOp,
             )
             Spacer(Modifier.height(AppSpacing.small))
         }

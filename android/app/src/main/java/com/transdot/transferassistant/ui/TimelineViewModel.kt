@@ -55,7 +55,8 @@ data class TimelineUiState(
     val credentialInvalid: Boolean = false,
     val uploads: List<UploadProgress> = emptyList(),
     val isUploading: Boolean = false,
-    val retryUploadUris: List<Uri> = emptyList(),
+    val retryUploadUris: Map<String, Uri> = emptyMap(),
+    val uploadSucceeded: Boolean = false,
     val downloadMessageId: String? = null,
     val downloadProgress: Float? = null,
     val completedDownload: CompletedDownload? = null,
@@ -97,7 +98,7 @@ class TimelineViewModel(
     private var refreshJob: Job? = null
     private var synchronizationInProgress = false
     private val bufferedEvents = mutableListOf<TimelineEvent>()
-    private val retryUploadCandidates = linkedMapOf<Int, Uri>()
+    private var nextUploadBatch = 0L
 
     fun start() {
         if (started || session == null) return
@@ -148,47 +149,81 @@ class TimelineViewModel(
         }
     }
 
-    fun uploadFiles(uris: List<Uri>) {
+    fun uploadFiles(uris: List<Uri>) = startUpload(uris, emptySet())
+
+    private fun startUpload(uris: List<Uri>, retrying: Set<String>) {
         val activeSession = session ?: return
         if (uris.isEmpty() || mutableUiState.value.isUploading) return
-        retryUploadCandidates.clear()
-        uris.forEachIndexed { index, uri -> retryUploadCandidates[index] = uri }
+        // Local IDs exist before the server issues tickets, even on a rejected batch.
+        val batch = ++nextUploadBatch
+        val pending = uris.mapIndexed { index, uri ->
+            UploadProgress("pending-$batch-$index", "文件 ${index + 1}", 0, 0, "queued", sourceUri = uri, sourceIndex = index)
+        }
+        val ids = pending.mapTo(mutableSetOf(), UploadProgress::uploadId)
         mutableUiState.update {
-            it.copy(isUploading = true, uploads = emptyList(), retryUploadUris = uris, errorMessage = null)
+            it.copy(
+                isUploading = true, uploadSucceeded = false, errorMessage = null,
+                uploads = it.uploads.filterNot { item -> item.uploadId in retrying } + pending,
+                retryUploadUris = it.retryUploadUris - retrying,
+            )
         }
         viewModelScope.launch {
             runCatching {
                 repository.upload(activeSession, uris) { progress ->
+                    val id = pending.getOrNull(progress.sourceIndex ?: return@upload)?.uploadId ?: return@upload
                     mutableUiState.update { state ->
-                        if (progress.state == "complete") progress.sourceIndex?.let(retryUploadCandidates::remove)
-                        state.copy(
-                            uploads = state.uploads.filterNot { it.uploadId == progress.uploadId } + progress,
-                            retryUploadUris = retryUploadCandidates.values.toList(),
-                        )
+                        // Replace only an active item. A late callback cannot recreate a dismissed card.
+                        if (!state.isUploading || id in state.retryUploadUris) return@update state
+                        state.copy(uploads = state.uploads.map { if (it.uploadId == id) progress.copy(uploadId = id) else it })
                     }
                 }
             }.onSuccess { created ->
-                retryUploadCandidates.clear()
                 notifier.uploadFinished(created.size, 0)
                 mutableUiState.update {
                     it.copy(
                         messages = mergeMessages(it.messages, created),
-                        isUploading = false,
-                        retryUploadUris = emptyList(),
+                        isUploading = false, uploadSucceeded = true,
+                        uploads = it.uploads.filterNot { item -> item.uploadId in ids },
                     )
                 }
-                delay(700)
-                mutableUiState.update { it.copy(uploads = emptyList()) }
             }.onFailure { failure ->
-                notifier.uploadFinished(uris.size - retryUploadCandidates.size, retryUploadCandidates.size)
-                handleFailure(failure) { it.copy(isUploading = false) }
+                if (failure is TimelineFailure.Unauthorized) {
+                    handleFailure(failure)
+                    return@onFailure
+                }
+                val unfinished = mutableUiState.value.uploads.filter { it.uploadId in ids && it.state != "complete" }
+                val failed = unfinished.mapIndexed { index, item ->
+                    val reason = if (item.state == "queued" && index > 0) "本批次中断，尚未发送"
+                                 else item.error ?: failure.message ?: "上传失败"
+                    item.copy(state = "failed", error = reason)
+                }
+                notifier.uploadFinished(uris.size - failed.size, failed.size)
+                mutableUiState.update {
+                    it.copy(
+                        isUploading = false,
+                        uploads = it.uploads.filterNot { item -> item.uploadId in ids } + failed,
+                        retryUploadUris = it.retryUploadUris + failed.associate { item ->
+                            item.uploadId to uris[requireNotNull(item.sourceIndex)]
+                        },
+                    )
+                }
             }
         }
     }
 
-    fun retryUpload() {
-        val uris = mutableUiState.value.retryUploadUris
-        if (uris.isNotEmpty()) uploadFiles(uris)
+    fun retryUpload(uploadId: String? = null) {
+        val pending = mutableUiState.value.retryUploadUris.filterKeys { uploadId == null || it == uploadId }
+        startUpload(pending.values.toList(), pending.keys)
+    }
+
+    fun dismissUpload(uploadId: String) {
+        mutableUiState.update { state ->
+            if (uploadId !in state.retryUploadUris) return@update state
+            state.copy(
+                uploads = state.uploads.filterNot { it.uploadId == uploadId },
+                retryUploadUris = state.retryUploadUris - uploadId,
+            )
+        }
     }
 
     fun download(message: TimelineMessage, destination: Uri) {

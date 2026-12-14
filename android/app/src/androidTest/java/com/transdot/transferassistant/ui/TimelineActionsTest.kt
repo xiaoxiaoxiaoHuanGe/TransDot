@@ -12,6 +12,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.transdot.transferassistant.data.FileAttachment
 import com.transdot.transferassistant.data.TimelineMessage
+import com.transdot.transferassistant.data.UploadProgress
 import com.transdot.transferassistant.ui.theme.ThemeMode
 import com.transdot.transferassistant.ui.theme.TransferAssistantTheme
 import org.junit.Assert.assertEquals
@@ -29,6 +30,7 @@ class TimelineActionsTest {
     private var confirmations = 0
     private var downloads = 0
     private var previews = 0
+    private var retriedId: String? = null
     private var saves = 0
     private var savedDraft = ""
 
@@ -68,7 +70,9 @@ class TimelineActionsTest {
                     onCancelEdit = { state = state.copy(editing = null, draft = savedDraft) },
                     onOpenSettings = {}, onOpenImages = { _, _ -> previews++ },
                     onDownload = { downloads++ }, loadImage = { _, _ -> thumbnail },
-                    onRetryUpload = {}, onClearHighlight = {}, actionNotice = null, onShowActionNotice = {},
+                    onRetryUpload = { retriedId = it },
+                    onDismissUpload = { id -> state = state.copy(uploads = state.uploads.filterNot { it.uploadId == id }) },
+                    onClearHighlight = {}, actionNotice = null, onShowActionNotice = {},
                 )
                 TimelineDeleteDialog(
                     state,
@@ -93,6 +97,25 @@ class TimelineActionsTest {
     private fun hold(text: String) = rule.onNodeWithText(text).performTouchInput { longClick() }
     private fun tap(text: String) = rule.onNodeWithText(text).performTouchInput { click() }
     private fun count(n: Int) = rule.onNodeWithText("已选 $n 条").assertIsDisplayed()
+
+    @Test
+    fun failedUploadOffersRetryAndLocalRemovalWithoutProgressOrMessageDeletion() {
+        state = state.copy(uploads = listOf(UploadProgress("local-1", "示例.html", 0, 450, "failed", "服务器拒绝上传（HTTP 403）")))
+        show(item("正常消息"))
+        rule.onNodeWithText("示例.html").assertIsDisplayed()
+        rule.onNode(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo))
+            .assertDoesNotExist()
+        capture("failed-upload")
+        rule.onNodeWithText("重试").assertIsEnabled().performClick()
+        rule.runOnIdle { assertEquals("local-1", retriedId) }
+        rule.onNodeWithText("移除").assertIsEnabled().performClick()
+        rule.onNodeWithText("示例.html").assertDoesNotExist()
+        rule.onNodeWithText("正常消息").assertIsDisplayed()
+        rule.runOnIdle {
+            assertTrue(state.deleteTargets.isEmpty())
+            assertEquals(0, confirmations)
+        }
+    }
 
     @Test
     fun longPressStartsSelectionTapTogglesAndBackRestoresDraft() {

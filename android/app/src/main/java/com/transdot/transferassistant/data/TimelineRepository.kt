@@ -11,6 +11,7 @@ import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -31,6 +32,15 @@ import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+internal fun Request.Builder.putAttachment(body: RequestBody, format: String, filename: String): Request.Builder {
+    if (format != "multipart") return put(body)
+    val form = MultipartBody.Builder()
+        .setType(MultipartBody.FORM)
+        .addFormDataPart("file", filename, body)
+        .build()
+    return header("X-File-Size", body.contentLength().toString()).put(form)
+}
 
 data class FileAttachment(
     val id: String,
@@ -159,6 +169,9 @@ class NetworkTimelineRepository(
         if (uris.isEmpty()) return@withContext emptyList()
         if (uris.size > MAX_BATCH_ITEMS) throw TimelineFailure.Invalid("一次最多选择 20 个文件。")
         val sources = uris.map { describeSource(resolver, it) }
+        sources.forEachIndexed { index, source ->
+            progress(UploadProgress("queued-$index", source.filename, 0, source.size, "queued", sourceUri = source.uri, sourceIndex = index))
+        }
         if (sources.any { it.size > MAX_FILE_BYTES }) throw TimelineFailure.Invalid("单个文件不能超过 300 MB。")
         if (sources.sumOf(Source::size) > MAX_BATCH_BYTES) throw TimelineFailure.Invalid("单批文件不能超过 500 MB。")
 
@@ -185,7 +198,10 @@ class NetworkTimelineRepository(
                     progress(UploadProgress(uploadId, source.filename, sent, source.size, "uploading", sourceUri = source.uri, sourceIndex = index))
                 }
                 try {
-                    val response = executeBinary(session, ticket.getString("upload_url"), requestBody)
+                    val response = executeBinary(
+                        session, ticket.getString("upload_url"), requestBody,
+                        ticket.optString("upload_format"), source.filename,
+                    )
                     add(parseMessage(parseObject(response)))
                     progress(UploadProgress(uploadId, source.filename, source.size, source.size, "complete", sourceUri = source.uri, sourceIndex = index))
                 } catch (failure: Throwable) {
@@ -251,9 +267,15 @@ class NetworkTimelineRepository(
         catch (failure: RuntimeException) { throw TimelineFailure.Server("服务器响应无法解析。", failure) }
     }
 
-    private fun executeBinary(session: StoredSession, path: String, body: RequestBody): String {
+    private fun executeBinary(
+        session: StoredSession, path: String, body: RequestBody, format: String = "", filename: String = "",
+    ): String {
         try {
-            client.newCall(authorizedRequest(session, path).put(body).build()).execute().use { response ->
+            val request = authorizedRequest(session, path).putAttachment(body, format, filename).build()
+            client.newCall(request).execute().use { response ->
+                if (response.code == 403 && response.body.contentType()?.subtype != "json") {
+                    throw TimelineFailure.Server("服务器拒绝上传（403）。可移除任务或使用局域网快传。")
+                }
                 val contents = readLimited(response)
                 if (!response.isSuccessful) throw mapFailure(response.code, contents)
                 return contents

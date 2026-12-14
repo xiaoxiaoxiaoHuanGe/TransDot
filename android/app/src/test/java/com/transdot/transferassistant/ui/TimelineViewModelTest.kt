@@ -225,6 +225,63 @@ class TimelineViewModelTest {
     }
 
     @Test
+    fun failureOnlyKeepsUnsentItemsAndMarksInterruptedCardsAsFailed() = runTest(dispatcher.scheduler) {
+        val repository = RetryTimelineRepository()
+        val vm = TimelineViewModel(repository, FakeSessionStore())
+        vm.uploadFiles(listOf(Uri.EMPTY, Uri.EMPTY, Uri.EMPTY))
+        dispatcher.scheduler.advanceUntilIdle()
+        val state = vm.uiState.value
+        assertFalse(state.isUploading)
+        assertEquals(2, state.uploads.size)
+        assertTrue(state.uploads.all { it.state == "failed" })
+        assertEquals("示例.html", state.uploads.first().filename)
+        assertTrue(state.uploads.first().error.orEmpty().contains("403"))
+        assertEquals(2, state.retryUploadUris.size)
+    }
+
+    @Test
+    fun removeOnlyTheChosenFailedUploadAndIgnoreLateProgress() = runTest(dispatcher.scheduler) {
+        val repository = RetryTimelineRepository()
+        val vm = TimelineViewModel(repository, FakeSessionStore())
+        vm.updateDraft("草稿")
+        vm.uploadFiles(listOf(Uri.EMPTY, Uri.EMPTY, Uri.EMPTY))
+        dispatcher.scheduler.advanceUntilIdle()
+        val (failed, waiting) = vm.uiState.value.uploads
+        vm.dismissUpload(failed.uploadId)
+        vm.dismissUpload(failed.uploadId)
+        repository.lastProgress?.invoke(failed.copy(state = "uploading"))
+        assertEquals(listOf(waiting), vm.uiState.value.uploads)
+        assertEquals(1, vm.uiState.value.retryUploadUris.size)
+        vm.retryUpload(failed.uploadId)
+        assertEquals(listOf(3), repository.uploadBatchSizes)
+        vm.retryUpload(waiting.uploadId)
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf(3, 1), repository.uploadBatchSizes)
+        assertTrue(vm.uiState.value.uploads.isEmpty())
+        assertTrue(vm.uiState.value.retryUploadUris.isEmpty())
+        assertEquals("草稿", vm.uiState.value.draft)
+    }
+
+    @Test
+    fun retryOneItemAndKeepUnrelatedFailuresUntilDismissed() = runTest(dispatcher.scheduler) {
+        val repository = RetryTimelineRepository()
+        val vm = TimelineViewModel(repository, FakeSessionStore())
+        vm.uploadFiles(listOf(Uri.EMPTY, Uri.EMPTY, Uri.EMPTY))
+        dispatcher.scheduler.advanceUntilIdle()
+        val (failed, waiting) = vm.uiState.value.uploads
+        val stale = repository.lastProgress
+        vm.retryUpload(waiting.uploadId)
+        stale?.invoke(failed.copy(state = "complete"))
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf(3, 1), repository.uploadBatchSizes)
+        assertEquals(listOf(failed), vm.uiState.value.uploads)
+        vm.dismissUpload(failed.uploadId)
+        assertTrue(vm.uiState.value.uploads.isEmpty())
+        assertTrue(vm.uiState.value.retryUploadUris.isEmpty())
+        assertEquals(null, vm.uiState.value.errorMessage)
+    }
+
+    @Test
     fun retryUploadContainsOnlyFilesThatDidNotComplete() = runTest(dispatcher.scheduler) {
         val repository = RetryTimelineRepository()
         val viewModel = TimelineViewModel(repository, FakeSessionStore())
@@ -317,6 +374,7 @@ class TimelineViewModelTest {
 
     private class RetryTimelineRepository : TimelineRepository {
         val uploadBatchSizes = mutableListOf<Int>()
+        var lastProgress: ((UploadProgress) -> Unit)? = null
 
         override suspend fun list(session: StoredSession, before: String?) = MessagePage(emptyList(), null)
         override suspend fun sendText(session: StoredSession, text: String) = error("unused")
@@ -327,8 +385,12 @@ class TimelineViewModelTest {
 
         override suspend fun upload(session: StoredSession, uris: List<Uri>, progress: (UploadProgress) -> Unit): List<TimelineMessage> {
             uploadBatchSizes += uris.size
+            lastProgress = progress
             progress(UploadProgress("upload-1", "first", 1, 1, "complete", sourceUri = uris.first(), sourceIndex = 0))
-            if (uploadBatchSizes.size == 1) error("second file failed")
+            if (uploadBatchSizes.size == 1) {
+                progress(UploadProgress("upload-2", "示例.html", 1, 1, "uploading", sourceUri = uris[1], sourceIndex = 1))
+                throw TimelineFailure.Server("服务器请求失败（HTTP 403）。")
+            }
             return emptyList()
         }
     }

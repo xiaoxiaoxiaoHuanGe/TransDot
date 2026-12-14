@@ -1,4 +1,5 @@
 import { ThemeSwitch } from './ThemeSwitch'
+import { prepareUpload } from './uploadBody'
 import { ActionMenu, CopyButton, Glyph, SearchExcerpt } from './TimelineTools'
 import { ChangeEvent, ClipboardEvent, DragEvent, FormEvent, Fragment, KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
@@ -97,6 +98,7 @@ type UploadTicket = {
   size_bytes: number
   kind: 'image' | 'file'
   upload_url: string
+  upload_format?: 'multipart'
   thumbnail_upload_url?: string
 }
 
@@ -199,14 +201,14 @@ function isTimelineMessage(value: unknown): value is TimelineMessage {
     && (candidate.type === 'text' || candidate.type === 'image' || candidate.type === 'file')
 }
 
-function uploadBinary<T>(path: string, body: Blob, contentType: string, onProgress?: (progress: number) => void): Promise<T> {
+function uploadBinary<T>(path: string, body: Blob, contentType: string, onProgress?: (progress: number) => void, format?: UploadTicket['upload_format']): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('PUT', path)
     xhr.responseType = 'json'
     xhr.withCredentials = true
     xhr.setRequestHeader('Accept', 'application/json')
-    xhr.setRequestHeader('Content-Type', contentType || 'application/octet-stream')
+    const payload = prepareUpload(body, contentType, format, (key, value) => xhr.setRequestHeader(key, value))
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress?.(Math.round((event.loaded / event.total) * 100))
     }
@@ -217,9 +219,10 @@ function uploadBinary<T>(path: string, body: Blob, contentType: string, onProgre
         return
       }
       const envelope = (xhr.response || {}) as ErrorEnvelope
-      reject(new ApiError(envelope.error?.message || `上传失败（HTTP ${xhr.status}）`, xhr.status, envelope.error?.code))
+      const fallback = xhr.status === 403 ? '上传被拒绝（403），请检查服务器的文件上传策略。' : `上传失败（HTTP ${xhr.status}）`
+      reject(new ApiError(envelope.error?.message || fallback, xhr.status, envelope.error?.code))
     }
-    xhr.send(body)
+    xhr.send(payload)
   })
 }
 
@@ -657,6 +660,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   const [highlightedID, setHighlightedID] = useState('')
   const [deleteTargets, setDeleteTargets] = useState<TimelineMessage[]>([])
   const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const [actionNotice, setActionNotice] = useState('')
   const [currentDeviceName, setCurrentDeviceName] = useState(authSession.display_name?.trim() || defaultDeviceName)
   const [deviceNameOpen, setDeviceNameOpen] = useState(false)
@@ -712,6 +716,20 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
 
   useEffect(() => {
     setSelectedIDs((current) => new Set([...current].filter((id) => messages.some((message) => message.id === id))))
+  }, [messages])
+
+  // A gallery holds the initially opened batch, but its files and permissions
+  // must follow the live timeline, including changes from another device.
+  useLayoutEffect(() => {
+    setViewer((current) => {
+      if (!current) return null
+      const byID = new Map(messages.map((item) => [item.id, item]))
+      const updated = current.images.map((item) => byID.get(item.id))
+      const images = updated.filter((item): item is TimelineMessage => item?.type === 'image')
+      if (!images.length) return null
+      const preceding = updated.slice(0, current.index).filter((item) => item?.type === 'image').length
+      return { images, index: Math.min(preceding, images.length - 1) }
+    })
   }, [messages])
 
   useEffect(() => {
@@ -1061,6 +1079,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   const confirmDelete = async () => {
     if (deleteTargets.length === 0 || deleting) return
     setDeleting(true)
+    setDeleteError('')
     const targets = [...deleteTargets]
     const epoch = accessEpoch.current
     try {
@@ -1080,15 +1099,17 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
       }
       if (failedTargets.length === 0) {
         setDeleteTargets([])
-        setSelectedIDs(new Set())
-        setSelecting(false)
+        if (!viewer) {
+          setSelectedIDs(new Set())
+          setSelecting(false)
+        }
         setActionNotice(targets.length > 1 ? `已删除 ${targets.length} 条消息` : '消息已删除')
       } else {
         const firstFailure = results.find((result) => result.status === 'rejected')
         const reason = firstFailure?.status === 'rejected' ? firstFailure.reason : null
         if (!handleAuthError(reason)) {
-          setDeleteTargets(failedTargets)
-          setErrorMessage(reason instanceof Error ? reason.message : '部分消息删除失败，请重试。')
+          setDeleteTargets((current) => current.filter((target) => failedTargets.some((failed) => failed.id === target.id)))
+          setDeleteError(reason instanceof Error ? reason.message : '部分消息删除失败，请重试。')
         }
       }
     } finally {
@@ -1224,6 +1245,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
         pending.file,
         pending.file.type || 'application/octet-stream',
         (progress) => updatePending(pending.id, { progress }),
+        pending.ticket.upload_format,
       )
       acceptCreatedMessage(created)
       updatePending(pending.id, { status: 'complete', progress: 100 })
@@ -1383,11 +1405,22 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     return () => document.removeEventListener('keydown', handleKey)
   }, [lanOpen, viewer, deleteTargets, pasteDuplicates, deviceNameOpen, searchOpen, selecting, downloadSelectionOpen])
 
+  const confirming = deleteTargets.length > 0
+  useEffect(() => {
+    if (!confirming) { setDeleteError(''); return }
+    const cancel = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing && !deleting) setDeleteTargets([])
+    }
+    window.addEventListener('keydown', cancel)
+    return () => window.removeEventListener('keydown', cancel)
+  }, [confirming, deleting])
+
   return (<>
     <LanTransferView visible={lanOpen} standbyEnabled={lanDiscovery && authSession.authorization_mode === 'trusted'}
       temporary={temporary} onOpen={() => setLanOpen(true)} onBack={() => setLanOpen(false)} />
     <div
       className="timeline-shell"
+      inert={!!viewer || confirming}
       style={lanOpen ? { display: 'none' } : undefined}
       onPaste={handlePaste}
       onDragEnter={(event) => { event.preventDefault(); setDragging(true) }}
@@ -1651,28 +1684,34 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
         </div>
       )}
 
-      {deleteTargets.length > 0 && (
-        <div className="sheet-backdrop sheet-backdrop--center" role="presentation">
-          <div className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-title">
-            <h2 id="delete-title">{deleteTargets.length > 1 ? `删除所选 ${deleteTargets.length} 条消息？` : '删除这条消息？'}</h2>
-            <p>{deleteTargets.every((target) => target.type === 'text') ? '删除会同步到其他设备，并从全文搜索索引中移除。' : `包含 ${deleteTargets.filter((target) => target.type !== 'text').length} 条附件消息；删除会同步移除消息、原文件和缩略图，此操作无法撤销。`}</p>
-            <div>
-              <button type="button" onClick={() => setDeleteTargets([])} disabled={deleting}>取消</button>
-              <button className="danger-button" type="button" onClick={() => void confirmDelete()} disabled={deleting}>{deleting ? '删除中' : '删除'}</button>
-            </div>
+    </div>
+    {viewer && (
+      <ImageViewer
+        images={viewer.images}
+        index={viewer.index}
+        confirming={confirming}
+        onDelete={(image) => { if (!deleting) setDeleteTargets([image]) }}
+        onIndexChange={(index) => setViewer((current) => current ? { ...current, index } : null)}
+        onClose={() => setViewer(null)}
+      />
+    )}
+    {confirming && (
+      <div className="sheet-backdrop sheet-backdrop--center delete-backdrop" role="presentation">
+        <div className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-description">
+          <h2 id="delete-title">{viewer ? '删除这张图片？' : deleteTargets.length > 1 ? `删除所选 ${deleteTargets.length} 条消息？` : '删除这条消息？'}</h2>
+          <p id="delete-description">
+            {viewer ? `删除「${deleteTargets[0].file?.original_filename}」会同步移除所有设备上的这条消息、原图和缩略图，操作无法撤销。`
+              : deleteTargets.every((target) => target.type === 'text') ? '删除会同步到其他设备，并从全文搜索索引中移除。'
+              : `包含 ${deleteTargets.filter((target) => target.type !== 'text').length} 条附件消息。删除会同步移除消息、原文件和缩略图，此操作无法撤销。`}
+          </p>
+          {deleteError && <p role="alert">{deleteError}</p>}
+          <div>
+            <button type="button" autoFocus onClick={() => setDeleteTargets([])} disabled={deleting}>取消</button>
+            <button className="danger-button" type="button" onClick={() => void confirmDelete()} disabled={deleting}>{deleting ? '删除中' : '删除'}</button>
           </div>
         </div>
-      )}
-
-      {viewer && (
-        <ImageViewer
-          images={viewer.images}
-          index={viewer.index}
-          onIndexChange={(index) => setViewer((current) => current ? { ...current, index } : null)}
-          onClose={() => setViewer(null)}
-        />
-      )}
-    </div>
+      </div>
+    )}
   </>)
 }
 
@@ -1785,26 +1824,76 @@ function PendingUploadCard({ upload, onRetry }: { upload: PendingUpload, onRetry
   )
 }
 
-function ImageViewer({ images, index, onIndexChange, onClose }: { images: TimelineMessage[], index: number, onIndexChange: (index: number) => void, onClose: () => void }) {
+type ImageViewerProps = {
+  images: TimelineMessage[]
+  index: number
+  confirming: boolean
+  onDelete: (message: TimelineMessage) => void
+  onIndexChange: (index: number) => void
+  onClose: () => void
+}
+
+function ImageViewer({ images, index, confirming, onDelete, onIndexChange, onClose }: ImageViewerProps) {
   const message = images[index]
   const file = message.file
+  const available = file?.status === 'available' && !!file.download_url
+  const [original, setOriginal] = useState(false)
+  const [imageFailed, setImageFailed] = useState(false)
+  const stage = useRef<HTMLDivElement>(null)
+  const remove = useRef<HTMLButtonElement>(null)
+  const wasConfirming = useRef(false)
+  useLayoutEffect(() => {
+    setOriginal(false)
+    setImageFailed(false)
+  }, [message.id, available])
+  useLayoutEffect(() => {
+    const view = stage.current
+    if (!view) return
+    view.scrollLeft = 0
+    view.scrollTop = 0
+  }, [message.id, original])
   useEffect(() => {
+    if (wasConfirming.current && !confirming) remove.current?.focus()
+    wasConfirming.current = confirming
+    if (confirming) return
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.isComposing || event.defaultPrevented) return
+      if (event.key === 'Escape') {
+        if (original) setOriginal(false)
+        else onClose()
+      }
       if (event.key === 'ArrowLeft') onIndexChange(Math.max(0, index - 1))
       if (event.key === 'ArrowRight') onIndexChange(Math.min(images.length - 1, index + 1))
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [images.length, index, onClose, onIndexChange])
+  }, [confirming, images.length, index, original, onClose, onIndexChange])
   return (
-    <div className="viewer" role="dialog" aria-modal="true" aria-label="图片查看器">
-      <header><button type="button" onClick={onClose}>← 返回</button><span>{index + 1} / {images.length}</span>{file?.status === 'available' ? <a href={file.download_url} download>下载原图</a> : <span>原图已过期</span>}</header>
-      <div className="viewer-stage" onClick={(event) => { if (event.target === event.currentTarget) onClose() }}>
-        {file?.status === 'available' ? <img src={file.download_url} alt={file.original_filename} /> : file?.thumbnail_url ? <img className="viewer-expired" src={file.thumbnail_url} alt={file.original_filename} /> : <p>图片已不可用</p>}
+    <div className="viewer" role="dialog" aria-modal="true" aria-label="图片查看器" inert={confirming}>
+      <header>
+        <button type="button" className="viewer-back" autoFocus onClick={onClose} aria-label="返回" title="返回"><Glyph name="back" /><span>返回</span></button>
+        <span className="viewer-counter" aria-live="polite">{index + 1} / {images.length}</span>
+        <div className="viewer-actions" role="group" aria-label="图片操作">
+          <button type="button" className="viewer-delete" ref={remove} onClick={() => onDelete(message)}><TrashIcon />删除</button>
+          {available ? <>
+            <button type="button" aria-pressed={original} onClick={() => setOriginal(!original)}>
+              <Glyph name={original ? 'zoomOut' : 'zoomIn'} />{original ? '适应窗口' : '查看原图'}
+            </button>
+            <a href={file.download_url} download={file.original_filename}><Glyph name="download" />下载图片</a>
+          </> : <span>原图已过期</span>}
+        </div>
+      </header>
+      <div ref={stage} className={`viewer-stage${original ? ' viewer-stage--original' : ''}`} onClick={(event) => { if (event.target === event.currentTarget) onClose() }}>
+        {imageFailed ? <p role="alert">图片加载失败，请检查网络或原图是否已过期。</p>
+          : available ? <img key={message.id} src={file.download_url} alt={file.original_filename} onClick={() => setOriginal(!original)} onError={() => setImageFailed(true)} />
+          : file?.thumbnail_url ? <img className="viewer-expired" src={file.thumbnail_url} alt={file.original_filename} onError={() => setImageFailed(true)} />
+          : <p>图片已不可用</p>}
       </div>
-      {images.length > 1 && <><button className="viewer-nav viewer-nav--left" type="button" disabled={index === 0} onClick={() => onIndexChange(index - 1)}>‹</button><button className="viewer-nav viewer-nav--right" type="button" disabled={index === images.length - 1} onClick={() => onIndexChange(index + 1)}>›</button></>}
-      <footer>{file?.original_filename}</footer>
+      {images.length > 1 && <>
+        <button className="viewer-nav viewer-nav--left" type="button" aria-label="上一张" disabled={index === 0} onClick={() => onIndexChange(index - 1)}>‹</button>
+        <button className="viewer-nav viewer-nav--right" type="button" aria-label="下一张" disabled={index === images.length - 1} onClick={() => onIndexChange(index + 1)}>›</button>
+      </>}
+      <footer><span title={file?.original_filename}>{file?.original_filename}</span>{original && <small>100%</small>}</footer>
     </div>
   )
 }

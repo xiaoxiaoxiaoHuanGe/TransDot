@@ -373,29 +373,39 @@ internal fun timelineSourceLabel(sourceDeviceType: String, sourceDeviceName: Str
         ?: if (sourceDeviceType == "android_master") "Android" else "浏览器"
 
 @Composable
-internal fun UploadCard(upload: UploadProgress, onRetry: () -> Unit) {
+internal fun UploadCard(
+    upload: UploadProgress,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+    retryEnabled: Boolean = true,
+) {
+    val failed = upload.state == "failed"
     Surface(Modifier.fillMaxWidth().padding(start = 56.dp), shape = MaterialTheme.shapes.medium, tonalElevation = 2.dp) {
-        Column(Modifier.padding(AppSpacing.medium), verticalArrangement = Arrangement.spacedBy(AppSpacing.small)) {
+        Column(Modifier.padding(AppSpacing.medium), verticalArrangement = Arrangement.spacedBy(if (failed) 0.dp else AppSpacing.small)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(upload.filename, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        when (upload.state) {
-                            "preparing" -> "正在生成缩略图"
-                            "complete" -> "上传完成"
-                            "failed" -> upload.error ?: "上传失败"
-                            else -> "上传中 ${(upload.bytesSent * 100 / upload.totalBytes.coerceAtLeast(1)).toInt()}%"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Text(upload.filename, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                if (failed) {
+                    TextButton(onClick = onDismiss) { Text("移除", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    TextButton(onClick = onRetry, enabled = retryEnabled) { Text("重试") }
                 }
-                if (upload.state == "failed") TextButton(onClick = onRetry) { Text("重试") }
             }
-            LinearProgressIndicator(
-                progress = { if (upload.totalBytes > 0) upload.bytesSent.toFloat() / upload.totalBytes else 0f },
-                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+            Text(
+                when (upload.state) {
+                    "queued" -> "等待上传"
+                    "preparing" -> "准备上传"
+                    "complete" -> "上传完成"
+                    "failed" -> upload.error ?: "上传失败"
+                    else -> "上传中 ${(upload.bytesSent * 100 / upload.totalBytes.coerceAtLeast(1)).toInt()}%"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (!failed && upload.state != "queued") {
+                LinearProgressIndicator(
+                    progress = { if (upload.totalBytes > 0) upload.bytesSent.toFloat() / upload.totalBytes else 0f },
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                )
+            }
         }
     }
 }

@@ -60,6 +60,7 @@ type UploadTicket struct {
 	SizeBytes          int64  `json:"size_bytes"`
 	Kind               string `json:"kind"`
 	UploadURL          string `json:"upload_url"`
+	UploadFormat       string `json:"upload_format,omitempty"`
 	ThumbnailUploadURL string `json:"thumbnail_upload_url,omitempty"`
 }
 

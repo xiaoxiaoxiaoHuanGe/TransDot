@@ -363,20 +363,61 @@ footer { min-height: 68px; display: flex; align-items: center; justify-content: 
 .device-name-command { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .duplicate-files { margin-top: 8px; display: block; max-height: 88px; overflow: auto; color: var(--text); overflow-wrap: anywhere; }
 
+.delete-backdrop { z-index: 110; }
+.delete-backdrop .confirm-dialog { max-height: 100%; overflow: auto; overflow-wrap: anywhere; }
+.delete-backdrop [role="alert"] { color: var(--danger); }
 .viewer { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; color: white; background: #080a0d; animation: backdrop-in 220ms ease both; }
-.viewer header { min-height: 64px; padding: 0 24px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; background: rgba(8,10,13,.9); }
-.viewer header button, .viewer header a { width: fit-content; padding: 8px 11px; color: white; background: rgba(255,255,255,.09); border: 0; border-radius: 10px; cursor: pointer; }
-.viewer header a { justify-self: end; }
-.viewer header > span { justify-self: end; color: #b9bec6; font-size: 12px; }
-.viewer header > span:nth-child(2) { justify-self: center; color: white; }
-.viewer-stage { flex: 1; min-height: 0; padding: 18px 24px; display: grid; place-items: center; overflow: hidden; cursor: zoom-out; }
-.viewer-stage img { display: block; width: auto; height: auto; max-width: calc(100vw - 48px); max-height: calc(100dvh - 154px); object-fit: contain; object-position: center; cursor: default; }
-.viewer-stage .viewer-expired { filter: blur(1px); image-rendering: auto; }
+.viewer header { flex: none; min-height: 64px; padding: 0 24px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; }
+.viewer-actions { justify-self: end; display: flex; align-items: center; gap: 8px; }
+.viewer header :is(button, a) {
+  width: fit-content;
+  min-height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: rgba(255,255,255,.09);
+  color: white;
+  font-size: 14px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.viewer header svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
+.viewer header .viewer-delete { color: #ffaba8; }
+.viewer header :is(button, a):hover, .viewer-nav:not(:disabled):hover { background: rgba(255,255,255,.17); }
+.viewer header .viewer-delete:hover { background: rgba(225,74,75,.23); }
+.viewer header [aria-pressed="true"] { background: #203d6b; color: #deebff; }
+.viewer :focus-visible { outline: 2px solid #99c1ff; outline-offset: 2px; }
+.viewer-counter, .viewer-actions span { font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; color: #c7cbd4; }
+.viewer-stage { flex: 1; min-height: 0; padding: 18px 24px; display: flex; overflow: hidden; cursor: zoom-out; }
+.viewer-stage img, .viewer-stage p { display: block; flex: none; margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
+.viewer-stage img { cursor: zoom-in; }
+.viewer-stage--original { overflow: auto; overscroll-behavior: contain; }
+.viewer-stage--original img { max-width: none; max-height: none; cursor: zoom-out; }
+.viewer-stage .viewer-expired { filter: blur(1px); cursor: default; }
 .viewer-nav { position: absolute; top: 50%; width: 48px; height: 64px; color: white; background: rgba(255,255,255,.1); border: 0; border-radius: 14px; cursor: pointer; font-size: 36px; transform: translateY(-50%); }
 .viewer-nav:disabled { opacity: .2; }
 .viewer-nav--left { left: 22px; }
 .viewer-nav--right { right: 22px; }
-.viewer footer { min-height: 54px; justify-content: center; color: #b9bec6; border-color: rgba(255,255,255,.12); text-transform: none; letter-spacing: 0; }
+.viewer footer { flex: none; min-height: 54px; padding: 0 20px; justify-content: center; color: #b9bec6; border-color: rgba(255,255,255,.12); font-size: 13px; font-weight: 500; text-transform: none; letter-spacing: 0; }
+.viewer footer span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.viewer footer small { color: white; font-variant-numeric: tabular-nums; }
+@media (max-width: 780px) {
+  .viewer header { grid-template-columns: auto 1fr auto; gap: 12px; padding: 0 14px; }
+}
+@media (max-width: 500px) {
+  .viewer header { gap: 6px; padding: 0 8px; min-height: 58px; }
+  .viewer-actions { gap: 4px; }
+  .viewer header :is(button, a) { min-height: 42px; padding: 6px 8px; font-size: 13px; }
+  .viewer header .viewer-back { width: 40px; }
+  .viewer-back span, .viewer-actions svg { display: none; }
+  .viewer-counter { font-size: 12px; }
+  .viewer footer { min-height: 44px; }
+}
 
 /* Authenticated LAN transfer workspace */
 .lan-activity {
@@ -551,7 +592,6 @@ footer { min-height: 68px; display: flex; align-items: center; justify-content: 
   .viewer-nav--left { left: 8px; }
   .viewer-nav--right { right: 8px; }
   .viewer-stage { padding: 12px 8px; }
-  .viewer-stage img { max-width: calc(100vw - 16px); max-height: calc(100dvh - 142px); }
   .lan-back span { display: none; }
   .lan-back { width: 40px; padding: 0; justify-content: center; }
   .lan-topbar .connection-badge { max-width: 134px; padding: 6px 9px; font-size: 9px; line-height: 1.35; text-align: left; }

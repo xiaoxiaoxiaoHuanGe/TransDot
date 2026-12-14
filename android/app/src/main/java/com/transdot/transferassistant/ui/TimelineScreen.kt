@@ -209,7 +209,8 @@ fun TimelineScreen(
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
     onUpload: (List<Uri>) -> Unit,
-    onRetryUpload: () -> Unit,
+    onRetryUpload: (String) -> Unit,
+    onDismissUpload: (String) -> Unit,
     onDownload: (TimelineMessage, Uri) -> Unit,
     onDownloadResultConsumed: () -> Unit,
     loadImage: suspend (TimelineMessage, Boolean) -> Bitmap?,
@@ -365,6 +366,7 @@ fun TimelineScreen(
                 onDownload = requestDownload,
                 loadImage = loadImage,
                 onRetryUpload = onRetryUpload,
+                onDismissUpload = onDismissUpload,
                 onClearHighlight = onClearHighlight,
                 actionNotice = actionNotice,
                 onShowActionNotice = showActionNotice,
@@ -554,7 +556,8 @@ internal fun TimelineHome(
     onOpenImages: (List<TimelineMessage>, Int) -> Unit,
     onDownload: (TimelineMessage) -> Unit,
     loadImage: suspend (TimelineMessage, Boolean) -> Bitmap?,
-    onRetryUpload: () -> Unit,
+    onRetryUpload: (String) -> Unit,
+    onDismissUpload: (String) -> Unit,
     onClearHighlight: () -> Unit,
     actionNotice: ActionNotice?,
     onShowActionNotice: (String) -> Unit,
@@ -619,8 +622,8 @@ internal fun TimelineHome(
             .onFailure { onShowActionNotice("复制失败，请减少选择数量后重试") }
     }
 
-    LaunchedEffect(state.isUploading, state.errorMessage) {
-        if (wasUploading && !state.isUploading && state.errorMessage == null) onShowActionNotice("文件上传完成")
+    LaunchedEffect(state.isUploading, state.uploadSucceeded) {
+        if (wasUploading && state.uploadSucceeded) onShowActionNotice("文件上传完成")
         wasUploading = state.isUploading
     }
     LaunchedEffect(state.isDeleting, state.errorMessage) {
@@ -787,7 +790,14 @@ internal fun TimelineHome(
                         }
                     }
                     if (state.uploads.isNotEmpty()) {
-                        items(state.uploads, key = UploadProgress::uploadId) { upload -> UploadCard(upload, onRetryUpload) }
+                        items(state.uploads, key = UploadProgress::uploadId) { upload ->
+                            UploadCard(
+                                upload = upload,
+                                onRetry = { onRetryUpload(upload.uploadId) },
+                                onDismiss = { onDismissUpload(upload.uploadId) },
+                                retryEnabled = !state.isUploading,
+                            )
+                        }
                     }
                 }
             }

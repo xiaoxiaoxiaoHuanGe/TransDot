@@ -6,7 +6,9 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"mime/multipart"
 	"net/http"
+	"strconv"
 
 	transferfiles "transdot.local/transfer-assistant/server/internal/files"
 	"transdot.local/transfer-assistant/server/internal/messages"
@@ -54,7 +56,12 @@ func uploadFile(authService deviceAuthenticator, service fileService, publisher 
 			writeError(w, http.StatusLengthRequired, "UPLOAD_INCOMPLETE", "Content-Length is required.")
 			return
 		}
-		message, err := service.CompleteUpload(r.Context(), r.PathValue("id"), device.ID, r.ContentLength, r.Body)
+		length, body, err := attachmentBody(r)
+		if err != nil {
+			writeFileError(w, err, logger)
+			return
+		}
+		message, err := service.CompleteUpload(r.Context(), r.PathValue("id"), device.ID, length, body)
 		if err != nil {
 			writeFileError(w, err, logger)
 			return
@@ -62,6 +69,49 @@ func uploadFile(authService deviceAuthenticator, service fileService, publisher 
 		publisher.Publish("message.created", message)
 		writeJSON(w, http.StatusCreated, message)
 	}
+}
+
+// An explicitly framed upload still goes through CompleteUpload, which checks
+// the owner, expiry and original length against the ticket before reading it.
+func attachmentBody(r *http.Request) (int64, io.Reader, error) {
+	length := r.Header.Get("X-File-Size")
+	if length == "" {
+		return r.ContentLength, r.Body, nil
+	}
+	size, err := strconv.ParseInt(length, 10, 64)
+	mediaType, params, parseErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	boundary := params["boundary"]
+	if err != nil || size < 0 || size >= r.ContentLength || r.ContentLength-size > 16<<10 ||
+		parseErr != nil || mediaType != "multipart/form-data" || len(boundary) == 0 || len(boundary) > 70 {
+		return 0, nil, transferfiles.ErrUploadIncomplete
+	}
+	return size, &singleAttachment{form: multipart.NewReader(r.Body, boundary)}, nil
+}
+
+type singleAttachment struct {
+	form *multipart.Reader
+	part *multipart.Part
+}
+
+func (f *singleAttachment) Read(p []byte) (int, error) {
+	if f.part == nil {
+		part, err := f.form.NextRawPart()
+		if err != nil || part.FormName() != "file" || part.FileName() == "" || part.Header.Get("Content-Transfer-Encoding") != "" {
+			return 0, transferfiles.ErrUploadIncomplete
+		}
+		f.part = part
+	}
+	n, err := f.part.Read(p)
+	if err == io.EOF {
+		// Validate the closing boundary before allowing a file to be committed.
+		if _, next := f.form.NextRawPart(); next == io.EOF {
+			return n, io.EOF
+		}
+	}
+	if err != nil {
+		return n, transferfiles.ErrUploadIncomplete
+	}
+	return n, nil
 }
 
 func uploadThumbnail(authService deviceAuthenticator, service fileService, logger *slog.Logger) http.HandlerFunc {
@@ -93,7 +143,11 @@ func downloadFile(authService deviceAuthenticator, service fileService, logger *
 			return
 		}
 		defer download.Release()
-		w.Header().Set("Content-Type", download.MIMEType)
+		contentType := download.MIMEType
+		if transferfiles.IsHTMLDocument(download.Filename, contentType) {
+			contentType = "application/octet-stream"
+		}
+		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": download.Filename}))
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "private, no-store")
