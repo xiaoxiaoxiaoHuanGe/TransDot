@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.transdot.transferassistant.data.DownloadDestinations
+import com.transdot.transferassistant.data.DownloadDocument
+import com.transdot.transferassistant.data.DownloadPlan
 import com.transdot.transferassistant.data.MessageContext
 import com.transdot.transferassistant.data.RealtimeConnection
 import com.transdot.transferassistant.data.SessionStore
@@ -16,7 +19,13 @@ import com.transdot.transferassistant.data.TimelineRealtimeListener
 import com.transdot.transferassistant.data.TimelineRepository
 import com.transdot.transferassistant.data.TransferNotifier
 import com.transdot.transferassistant.data.UploadProgress
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,7 +42,9 @@ enum class TimelineConnectionState {
 internal fun appendSharedText(draft: String, shared: String): String =
     if (draft.isEmpty() || draft.endsWith('\n')) draft + shared else "$draft\n$shared"
 
-data class CompletedDownload(val message: TimelineMessage, val destination: Uri)
+data class CompletedDownload(val message: TimelineMessage, val destination: Uri, val filename: String)
+data class DownloadConflict(val message: TimelineMessage, val existing: DownloadDocument)
+data class SaveRequest(val message: TimelineMessage, val invalidFolder: Boolean)
 
 data class TimelineUiState(
     val messages: List<TimelineMessage> = emptyList(),
@@ -60,6 +71,10 @@ data class TimelineUiState(
     val downloadMessageId: String? = null,
     val downloadProgress: Float? = null,
     val completedDownload: CompletedDownload? = null,
+    val downloadConflict: DownloadConflict? = null,
+    val saveRequest: SaveRequest? = null,
+    val cancellingDownload: Boolean = false,
+    val downloadNotice: String? = null,
     val deviceListRevision: Int = 0,
 )
 
@@ -67,6 +82,7 @@ class TimelineViewModel(
     private val repository: TimelineRepository,
     sessionStore: SessionStore,
     private val notifier: TransferNotifier = TransferNotifier.None,
+    private val destinations: DownloadDestinations? = null,
 ) : ViewModel() {
     private val session: StoredSession? = sessionStore.load()
     private val mutableUiState = MutableStateFlow(
@@ -226,31 +242,114 @@ class TimelineViewModel(
         }
     }
 
-    fun download(message: TimelineMessage, destination: Uri) {
+    private var downloadJob: Job? = null
+
+    fun download(message: TimelineMessage) {
+        if (mutableUiState.value.downloadConflict != null || mutableUiState.value.saveRequest != null) return
+        startDownload(message, saveCopy = false)
+    }
+
+    fun resolveConflict(saveCopy: Boolean) {
+        val conflict = mutableUiState.value.downloadConflict ?: return
+        mutableUiState.update { it.copy(downloadConflict = null) }
+        if (saveCopy) startDownload(conflict.message, saveCopy = true)
+    }
+
+    fun onDestinationPicked(uri: Uri?) {
+        val request = mutableUiState.value.saveRequest ?: return
+        mutableUiState.update { it.copy(saveRequest = null) }
+        if (uri != null) startDownload(request.message, saveCopy = true, picked = uri)
+    }
+
+    private fun startDownload(message: TimelineMessage, saveCopy: Boolean, picked: Uri? = null) {
         val activeSession = session ?: return
-        if (mutableUiState.value.downloadMessageId != null) return
-        mutableUiState.update { it.copy(downloadMessageId = message.id, downloadProgress = 0f, errorMessage = null) }
-        viewModelScope.launch {
-            runCatching {
-                repository.download(activeSession, message, destination) { copied, total ->
-                    mutableUiState.update { state ->
-                        state.copy(downloadProgress = if (total > 0) copied.toFloat() / total else null)
+        val store = destinations ?: return
+        val file = message.file ?: return
+        val state = mutableUiState.value
+        if (state.downloadMessageId != null || state.credentialInvalid || file.status != "available") return
+        // Reserve the slot before asking the document provider to create anything.
+        mutableUiState.update {
+            it.copy(downloadMessageId = message.id, downloadProgress = null, errorMessage = null,
+                downloadNotice = null, completedDownload = null, cancellingDownload = false)
+        }
+        downloadJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var owned: Uri? = null
+            var failure: Throwable? = null
+            var cancelled = false
+            var complete: CompletedDownload? = null
+            try {
+                val plan = withContext(NonCancellable) {
+                    withContext(Dispatchers.IO) {
+                        if (picked != null) store.picked(file, picked)
+                        else store.prepare(file, activeSession.deviceId, saveCopy)
+                    }.also { result ->
+                        if (result is DownloadPlan.New) owned = result.document.uri
                     }
                 }
-            }.onSuccess {
-                notifier.downloadFinished(message.file?.originalFilename ?: "文件", true)
-                mutableUiState.update {
-                    it.copy(
-                        downloadMessageId = null,
-                        downloadProgress = null,
-                        completedDownload = CompletedDownload(message, destination),
-                    )
+                ensureActive()
+                when (plan) {
+                    is DownloadPlan.Pick -> mutableUiState.update {
+                        it.copy(saveRequest = SaveRequest(message, plan.invalidFolder))
+                    }
+                    is DownloadPlan.Existing -> mutableUiState.update {
+                        it.copy(downloadConflict = DownloadConflict(message, plan.document))
+                    }
+                    is DownloadPlan.New -> {
+                        val destination = plan.document
+                        repository.download(activeSession, message, destination.uri) { copied, total ->
+                            mutableUiState.update { ui ->
+                                if (ui.downloadMessageId != message.id || ui.cancellingDownload) ui
+                                else ui.copy(downloadProgress = if (total > 0) copied.toFloat() / total else null)
+                            }
+                        }
+                        ensureActive()
+                        complete = CompletedDownload(message, destination.uri, destination.name)
+                        owned = null
+                        if (picked != null) withContext(NonCancellable) {
+                            withContext(Dispatchers.IO) {
+                                runCatching { store.rememberSave(file, activeSession.deviceId, destination.uri) }
+                            }
+                        }
+                    }
                 }
-            }.onFailure { failure ->
-                notifier.downloadFinished(message.file?.originalFilename ?: "文件", false)
-                handleFailure(failure) { it.copy(downloadMessageId = null, downloadProgress = null) }
+            } catch (_: CancellationException) {
+                cancelled = true
+            } catch (e: Exception) {
+                failure = e
+            } finally {
+                val removed = owned?.let { uri ->
+                    // Mask cancellation until the result has also returned to Main.
+                    withContext(NonCancellable) {
+                        withContext(Dispatchers.IO) { runCatching { store.discard(uri) }.getOrDefault(false) }
+                    }
+                } ?: true
+                val stopped = cancelled || mutableUiState.value.cancellingDownload
+                val notice = when {
+                    !removed -> "未能清理未完成的文件，请在保存目录中检查"
+                    stopped && complete == null -> "已取消下载"
+                    else -> null
+                }
+                mutableUiState.update {
+                    it.copy(downloadMessageId = null, downloadProgress = null, cancellingDownload = false,
+                        completedDownload = if (it.credentialInvalid) null else complete, downloadNotice = notice)
+                }
+                if (complete != null) notifier.downloadFinished(complete.filename, true)
+                else if (!stopped && failure != null) {
+                    notifier.downloadFinished(file.originalFilename, false)
+                    handleFailure(failure)
+                }
             }
         }
+    }
+
+    fun cancelDownload() {
+        if (mutableUiState.value.downloadMessageId == null || mutableUiState.value.cancellingDownload) return
+        mutableUiState.update { it.copy(cancellingDownload = true) }
+        downloadJob?.cancel()
+    }
+
+    fun clearDownloadNotice() {
+        mutableUiState.update { it.copy(downloadNotice = null) }
     }
 
     fun clearCompletedDownload() {
@@ -526,6 +625,7 @@ class TimelineViewModel(
     }
 
     private fun markCredentialInvalid(message: String) {
+        downloadJob?.cancel()
         started = false
         connectionGeneration += 1
         reconnectJob?.cancel()
@@ -534,6 +634,7 @@ class TimelineViewModel(
         mutableUiState.update {
             it.copy(
                 credentialInvalid = true,
+                downloadConflict = null, saveRequest = null, completedDownload = null,
                 connectionState = TimelineConnectionState.Offline,
                 errorMessage = message,
                 isSending = false,
@@ -548,6 +649,7 @@ class TimelineViewModel(
     }
 
     override fun onCleared() {
+        downloadJob?.cancel()
         stop()
         super.onCleared()
     }
@@ -556,11 +658,12 @@ class TimelineViewModel(
         private val repository: TimelineRepository,
         private val sessionStore: SessionStore,
         private val notifier: TransferNotifier = TransferNotifier.None,
+        private val destinations: DownloadDestinations? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             require(modelClass.isAssignableFrom(TimelineViewModel::class.java))
-            return TimelineViewModel(repository, sessionStore, notifier) as T
+            return TimelineViewModel(repository, sessionStore, notifier, destinations) as T
         }
     }
 

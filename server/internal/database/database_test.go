@@ -61,8 +61,42 @@ func TestOpenIsIdempotent(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&applied); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if applied != 13 {
-		t.Fatalf("migration count = %d, want 13", applied)
+	if applied != 14 {
+		t.Fatalf("migration count = %d, want 14", applied)
+	}
+}
+
+func TestTemporaryHoursMigrationKeepsApprovedRequests(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(`CREATE TABLE pairing_sessions(id TEXT PRIMARY KEY, authorization_mode TEXT);
+		INSERT INTO pairing_sessions VALUES ('old','temporary'),('main','trusted'),('legacy',NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	upgrade, err := migrations.Files.ReadFile("014_temporary_hours.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(string(upgrade)); err != nil {
+		t.Fatal(err)
+	}
+	var preserved int
+	err = db.QueryRow(`SELECT count(*) FROM pairing_sessions
+		WHERE (id='old' AND temporary_hours=1) OR (id IN ('main','legacy') AND temporary_hours IS NULL)`).Scan(&preserved)
+	if err != nil || preserved != 3 {
+		t.Fatalf("preserved rows %d, err=%v", preserved, err)
+	}
+	for _, statement := range []string{
+		"UPDATE pairing_sessions SET temporary_hours=4 WHERE id='old'",
+		"UPDATE pairing_sessions SET temporary_hours=2 WHERE id='main'",
+		"UPDATE pairing_sessions SET temporary_hours=2 WHERE id='legacy'",
+	} {
+		if _, err := db.Exec(statement); err == nil {
+			t.Fatalf("invalid duration accepted: %s", statement)
+		}
 	}
 }
 

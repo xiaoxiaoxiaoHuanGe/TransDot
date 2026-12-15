@@ -18,8 +18,8 @@ android {
         applicationId = "com.transdot.transferassistant"
         minSdk = 23
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.6.1"
+        versionCode = 16
+        versionName = "1.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

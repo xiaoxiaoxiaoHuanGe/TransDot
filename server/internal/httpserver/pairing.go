@@ -138,12 +138,15 @@ func approvePairing(
 		if !ok {
 			return
 		}
-		var request pairingActionRequest
+		var request struct {
+			pairingActionRequest
+			TemporaryHours json.RawMessage `json:"temporary_hours"`
+		}
 		if err := decodeJSONBody(w, r, &request); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Request body must be valid JSON.")
 			return
 		}
-		credential := pairingCredential(request)
+		credential := pairingCredential(request.pairingActionRequest)
 		// Only omission selects the legacy policy. Invalid explicit values must
 		// never grant a long-lived login.
 		if raw := request.AuthorizationMode; raw != nil {
@@ -151,6 +154,16 @@ func approvePairing(
 				writePairingError(w, pairing.ErrInvalidMode, logger)
 				return
 			}
+		}
+		if raw := request.TemporaryHours; raw != nil {
+			// Preserve the distinction between an omitted value and an explicit
+			// null or zero. Only the former gets the one-hour default.
+			var hours int
+			if err := json.Unmarshal(raw, &hours); err != nil {
+				writePairingError(w, pairing.ErrInvalidHours, logger)
+				return
+			}
+			credential.TemporaryHours = &hours
 		}
 		err := service.Approve(r.Context(), credential, master.ID, request.ReplaceExisting)
 		if err != nil {
@@ -200,6 +213,8 @@ func writePairingError(w http.ResponseWriter, err error, logger *slog.Logger) {
 	switch {
 	case errors.Is(err, pairing.ErrInvalidMode):
 		writeError(w, http.StatusBadRequest, "INVALID_AUTHORIZATION_MODE", "Invalid pairing authorization mode.")
+	case errors.Is(err, pairing.ErrInvalidHours):
+		writeError(w, http.StatusBadRequest, "INVALID_TEMPORARY_HOURS", "Temporary access requires 1, 2 or 3 hours.")
 	case errors.Is(err, pairing.ErrPairingExpired):
 		writeError(w, http.StatusGone, "PAIRING_EXPIRED", "Pairing session has expired.")
 	case errors.Is(err, pairing.ErrInvalidPairing):

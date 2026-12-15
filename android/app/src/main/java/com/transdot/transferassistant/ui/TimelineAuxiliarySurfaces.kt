@@ -442,6 +442,7 @@ internal fun ImageViewer(
     state: ViewerState,
     loadImage: suspend (TimelineMessage, Boolean) -> Bitmap?,
     onDownload: (TimelineMessage) -> Unit,
+    downloadAction: @Composable () -> Unit = {},
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -481,6 +482,7 @@ internal fun ImageViewer(
                     )
                 }
             }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { downloadAction() }
             Text(
                 state.images[pager.currentPage].file?.originalFilename.orEmpty(),
                 Modifier.fillMaxWidth().navigationBarsPadding().padding(AppSpacing.medium),

@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.transdot.transferassistant.R
 import com.transdot.transferassistant.data.PairingAuthorization
+import com.transdot.transferassistant.data.PairingSupport
 import com.transdot.transferassistant.ui.components.AppStatusPanel
 import com.transdot.transferassistant.ui.components.AppTopBar
 import com.transdot.transferassistant.ui.components.StatusTone
@@ -127,8 +128,12 @@ fun PairingFlow(
                         }
                         PairingAuthorization.Legacy -> Text("旧版服务器仅支持长期授权，不会自动到期。")
                         else -> Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(AppSpacing.small)) {
-                            AuthorizationChoice("临时 1 小时", "仅可查看授权后的新内容", mode == PairingAuthorization.Temporary) {
-                                onSelectAuthorization(PairingAuthorization.Temporary)
+                            if (state.support == PairingSupport.SelectableHours) {
+                                TemporaryDurationChoices(mode, onSelectAuthorization)
+                            } else {
+                                AuthorizationChoice("临时 1 小时", "仅可查看授权后的新内容", mode == PairingAuthorization.Temporary) {
+                                    onSelectAuthorization(PairingAuthorization.Temporary)
+                                }
                             }
                             AuthorizationChoice("长期信任", "可查看全部历史", mode == PairingAuthorization.Trusted) {
                                 onSelectAuthorization(PairingAuthorization.Trusted)
@@ -184,6 +189,42 @@ fun PairingFlow(
             confirmButton = { Button(onClick = onConfirmRebind, enabled = !state.isSubmitting) { Text("确认重绑定") } },
             dismissButton = { TextButton(onClick = onCancelRebind, enabled = !state.isSubmitting) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+private fun TemporaryDurationChoices(mode: PairingAuthorization, onSelect: (PairingAuthorization) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val active = mode.temporaryHours != null
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .background(if (active) colors.primaryContainer else colors.surfaceContainerHigh, MaterialTheme.shapes.medium)
+            .padding(AppSpacing.medium),
+    ) {
+        Text("临时授权", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+        Text("仅可查看授权后的新内容", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        Spacer(Modifier.height(AppSpacing.small))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppSpacing.small)) {
+            for (choice in PairingAuthorization.entries) {
+                val hours = choice.temporaryHours ?: continue
+                val selected = mode == choice
+                Box(
+                    modifier = Modifier.weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(MaterialTheme.shapes.small)
+                        .background(if (selected) colors.primary else colors.surface)
+                        .selectable(selected = selected, role = Role.RadioButton) { onSelect(choice) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "$hours 小时",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) colors.onPrimary else colors.onSurface,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -134,11 +134,9 @@ import com.transdot.transferassistant.ui.theme.AppMotion
 import com.transdot.transferassistant.ui.theme.AppSpacing
 import com.transdot.transferassistant.ui.theme.ThemeMode
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -211,7 +209,11 @@ fun TimelineScreen(
     onUpload: (List<Uri>) -> Unit,
     onRetryUpload: (String) -> Unit,
     onDismissUpload: (String) -> Unit,
-    onDownload: (TimelineMessage, Uri) -> Unit,
+    onDownload: (TimelineMessage) -> Unit,
+    onDestinationPicked: (Uri?) -> Unit,
+    onResolveConflict: (Boolean) -> Unit,
+    onCancelDownload: () -> Unit,
+    onClearDownloadNotice: () -> Unit,
     onDownloadResultConsumed: () -> Unit,
     loadImage: suspend (TimelineMessage, Boolean) -> Bitmap?,
     onLoadOlder: () -> Unit,
@@ -235,11 +237,10 @@ fun TimelineScreen(
     val updateModel = LocalAppUpdate.current
     androidx.compose.runtime.SideEffect { updateModel?.transferBusy = state.isUploading || state.downloadMessageId != null }
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     var settingsSheet by remember { mutableStateOf(false) }
     var browserDevicesSheet by remember { mutableStateOf(false) }
     var viewer by remember { mutableStateOf<ViewerState?>(null) }
-    var pendingDownload by remember { mutableStateOf<TimelineMessage?>(null) }
+    var pickerOpen by rememberSaveable { mutableStateOf(false) }
     var pendingSaveLocationUri by remember { mutableStateOf<Uri?>(null) }
     var actionNotice by remember { mutableStateOf<ActionNotice?>(null) }
     var nextActionNoticeId by remember { mutableIntStateOf(0) }
@@ -260,10 +261,35 @@ fun TimelineScreen(
         if (uris.isNotEmpty()) onUpload(uris.take(20))
     }
     val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val target = pendingDownload
-        pendingDownload = null
-        if (result.resultCode == Activity.RESULT_OK && target != null) {
-            result.data?.data?.let { onDownload(target, it) }
+        pickerOpen = false
+        onDestinationPicked(if (result.resultCode == Activity.RESULT_OK) result.data?.data else null)
+    }
+    LaunchedEffect(state.saveRequest) {
+        val request = state.saveRequest ?: return@LaunchedEffect
+        if (pickerOpen) return@LaunchedEffect
+        val file = request.message.file ?: return@LaunchedEffect
+        if (request.invalidFolder) {
+            onDefaultSaveTreeChanged(null)
+            showActionNotice("默认目录不可用，请重新选择保存位置")
+        }
+        pickerOpen = true
+        runCatching {
+            createDocument.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = file.mimeType.ifBlank { "application/octet-stream" }
+                putExtra(Intent.EXTRA_TITLE, file.originalFilename)
+            })
+        }.onFailure {
+            pickerOpen = false
+            onDestinationPicked(null)
+            showActionNotice("无法打开系统文件管理器")
+        }
+    }
+    LaunchedEffect(state.downloadNotice) {
+        state.downloadNotice?.let {
+            if (viewer == null) showActionNotice(it)
+            else android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
+            onClearDownloadNotice()
         }
     }
     val chooseDefaultFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -283,34 +309,11 @@ fun TimelineScreen(
         } else onNotificationsChanged(enabled)
     }
     val requestDownload: (TimelineMessage) -> Unit = { message ->
-        val attachment = message.file
-        if (attachment != null && attachment.status == "available") {
-            if (appSettings.defaultSaveTreeUri != null) {
-                coroutineScope.launch {
-                    runCatching {
-                        withContext(Dispatchers.IO) {
-                            downloadDestinationManager.createInDefaultFolder(attachment.originalFilename, attachment.mimeType)
-                        }
-                    }.onSuccess { destination -> onDownload(message, destination) }
-                        .onFailure {
-                            onDefaultSaveTreeChanged(null)
-                            showActionNotice("默认目录不可用，请重新选择保存位置")
-                            pendingDownload = message
-                            createDocument.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                                addCategory(Intent.CATEGORY_OPENABLE)
-                                type = attachment.mimeType
-                                putExtra(Intent.EXTRA_TITLE, attachment.originalFilename)
-                            })
-                        }
-                }
-            } else {
-                pendingDownload = message
-                createDocument.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = attachment.mimeType
-                    putExtra(Intent.EXTRA_TITLE, attachment.originalFilename)
-                })
-            }
+        when {
+            state.downloadMessageId != null -> android.widget.Toast.makeText(
+                context, "已有下载任务，请先完成或取消", android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            message.file?.status == "available" -> onDownload(message)
         }
     }
 
@@ -343,6 +346,9 @@ fun TimelineScreen(
                 state = requireNotNull(viewer),
                 loadImage = loadImage,
                 onDownload = requestDownload,
+                downloadAction = {
+                    if (state.downloadMessageId != null) DownloadProgress(state, onCancelDownload)
+                },
                 onBack = { viewer = null },
             )
             searchOpen -> SearchScreen(state, onCloseSearch, onSearchQueryChange, onSearch, onLocate)
@@ -364,6 +370,7 @@ fun TimelineScreen(
                 onOpenSettings = { settingsSheet = true },
                 onOpenImages = { images, index -> viewer = ViewerState(images, index) },
                 onDownload = requestDownload,
+                onCancelDownload = onCancelDownload,
                 loadImage = loadImage,
                 onRetryUpload = onRetryUpload,
                 onDismissUpload = onDismissUpload,
@@ -418,12 +425,25 @@ fun TimelineScreen(
             onDismiss = { browserDevicesSheet = false },
         )
     }
+    state.downloadConflict?.let { conflict ->
+        DownloadConflictDialog(
+            conflict = conflict,
+            onOpen = {
+                val doc = conflict.existing
+                runCatching { context.startActivity(downloadDestinationManager.openFileIntent(doc.uri, doc.mimeType)) }
+                    .onSuccess { onResolveConflict(false) }
+                    .onFailure { android.widget.Toast.makeText(context, "无法打开已有文件，请检查文件或选择另存", android.widget.Toast.LENGTH_SHORT).show() }
+            },
+            onCopy = { onResolveConflict(true) },
+            onCancel = { onResolveConflict(false) },
+        )
+    }
     state.completedDownload?.let { completed ->
         val attachment = completed.message.file
         AlertDialog(
             onDismissRequest = onDownloadResultConsumed,
             title = { Text("文件已保存") },
-            text = { Text(attachment?.originalFilename ?: "文件") },
+            text = { Text(completed.filename) },
             confirmButton = {
                 TextButton(onClick = {
                     onDownloadResultConsumed()
@@ -537,6 +557,60 @@ internal fun TimelineDeleteDialog(state: TimelineUiState, onCancel: () -> Unit, 
 }
 
 @Composable
+internal fun DownloadConflictDialog(
+    conflict: DownloadConflict,
+    onOpen: () -> Unit,
+    onCopy: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val doc = conflict.existing
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("文件已存在") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.small)) {
+                Text(doc.name, style = MaterialTheme.typography.titleMedium)
+                val expected = conflict.message.file?.sizeBytes
+                if (doc.size != null && expected != null && doc.size != expected) {
+                    Text("已有文件和待下载文件大小不同。另存会保留原件。")
+                } else {
+                    Text("可以打开已有文件，或另存一份，原文件不会被覆盖。")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onOpen) { Text("打开已有文件") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onCancel) { Text("取消") }
+                TextButton(onClick = onCopy) { Text("另存一份") }
+            }
+        },
+    )
+}
+
+@Composable
+internal fun DownloadProgress(state: TimelineUiState, onCancel: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(modifier, shape = MaterialTheme.shapes.medium, tonalElevation = 6.dp) {
+        Row(Modifier.padding(horizontal = AppSpacing.medium), verticalAlignment = Alignment.CenterVertically) {
+            val progress = state.downloadProgress?.coerceIn(0f, 1f)
+            if (progress == null || state.cancellingDownload) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            } else {
+                CircularProgressIndicator(progress = { progress }, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            }
+            Spacer(Modifier.width(AppSpacing.small))
+            Text(when {
+                state.cancellingDownload -> "正在取消…"
+                progress == null -> "准备下载…"
+                else -> "正在下载 ${(progress * 100).roundToInt()}%"
+            }, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.width(AppSpacing.small))
+            TextButton(onClick = onCancel, enabled = !state.cancellingDownload) { Text("取消下载") }
+        }
+    }
+}
+
+@Composable
 internal fun TimelineHome(
     state: TimelineUiState,
     ownDeviceId: String,
@@ -561,6 +635,7 @@ internal fun TimelineHome(
     onClearHighlight: () -> Unit,
     actionNotice: ActionNotice?,
     onShowActionNotice: (String) -> Unit,
+    onCancelDownload: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -801,18 +876,8 @@ internal fun TimelineHome(
                     }
                 }
             }
-            state.downloadMessageId?.let {
-                Surface(
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(AppSpacing.medium),
-                    shape = MaterialTheme.shapes.medium,
-                    tonalElevation = 6.dp,
-                ) {
-                    Row(Modifier.padding(AppSpacing.medium), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(AppSpacing.medium))
-                        Text(state.downloadProgress?.let { "正在下载 ${(it * 100).roundToInt()}%" } ?: "正在下载…")
-                    }
-                }
+            if (state.downloadMessageId != null) {
+                DownloadProgress(state, onCancelDownload, Modifier.align(Alignment.BottomCenter).padding(horizontal = AppSpacing.medium))
             }
             AnimatedVisibility(
                 visible = !isFollowingLatest && !selecting && state.editing == null,

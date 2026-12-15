@@ -5,6 +5,7 @@ import com.transdot.transferassistant.data.PairingCredential
 import com.transdot.transferassistant.data.PairingAuthorization
 import com.transdot.transferassistant.data.PairingFailure
 import com.transdot.transferassistant.data.PairingRepository
+import com.transdot.transferassistant.data.PairingSupport
 import com.transdot.transferassistant.data.RebindRepository
 import com.transdot.transferassistant.data.SessionStore
 import com.transdot.transferassistant.data.StoredSession
@@ -50,6 +51,41 @@ class PairingViewModelTest {
         dispatcher.scheduler.advanceUntilIdle()
         assertEquals(listOf(false), repository.replaceValues)
         assertEquals(listOf(PairingAuthorization.Temporary), repository.modes)
+    }
+
+    @Test
+    fun manualPairingHonorsThreeHoursAndResetsBeforeTheNextGrant() = runTest(dispatcher.scheduler) {
+        val repository = FakePairingRepository(requireReplacement = false, flexible = true)
+        val viewModel = PairingViewModel(repository, FakeSessionStore())
+        viewModel.openManual()
+        viewModel.updateManualCode("538219")
+        viewModel.submitManualCode()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(PairingSupport.SelectableHours, viewModel.uiState.value.support)
+        assertEquals(PairingAuthorization.Temporary, viewModel.uiState.value.authorization)
+        viewModel.selectAuthorization(PairingAuthorization.Trusted)
+        viewModel.selectAuthorization(PairingAuthorization.ThreeHours)
+        viewModel.confirmBrowserPairing()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf(PairingAuthorization.ThreeHours), repository.modes)
+        viewModel.returnHome()
+        viewModel.openManual()
+        viewModel.updateManualCode("395810")
+        viewModel.submitManualCode()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(PairingAuthorization.Temporary, viewModel.uiState.value.authorization)
+    }
+
+    @Test
+    fun olderServerDoesNotOfferExtendedDurations() = runTest(dispatcher.scheduler) {
+        val viewModel = PairingViewModel(FakePairingRepository(requireReplacement = false), FakeSessionStore())
+        viewModel.openManual()
+        viewModel.updateManualCode("538219")
+        viewModel.submitManualCode()
+        dispatcher.scheduler.advanceUntilIdle()
+        viewModel.selectAuthorization(PairingAuthorization.TwoHours)
+        assertEquals(PairingSupport.OneHour, viewModel.uiState.value.support)
+        assertEquals(PairingAuthorization.Temporary, viewModel.uiState.value.authorization)
     }
 
     @Test
@@ -116,7 +152,7 @@ class PairingViewModelTest {
 
     @Test
     fun qrPairingShowsBrowserNameBeforeAddingWithoutReplacement() = runTest(dispatcher.scheduler) {
-        val repository = FakePairingRepository(requireReplacement = false)
+        val repository = FakePairingRepository(requireReplacement = false, flexible = true)
         val viewModel = PairingViewModel(repository, FakeSessionStore())
         viewModel.openScanner()
         viewModel.onQRCodeScanned(
@@ -128,9 +164,11 @@ class PairingViewModelTest {
         dispatcher.scheduler.advanceUntilIdle()
         assertEquals(PairingAuthorization.Temporary, viewModel.uiState.value.authorization)
 
+        viewModel.selectAuthorization(PairingAuthorization.TwoHours)
         viewModel.confirmBrowserPairing()
         dispatcher.scheduler.advanceUntilIdle()
         assertEquals(listOf(false), repository.replaceValues)
+        assertEquals(listOf(PairingAuthorization.TwoHours), repository.modes)
         assertEquals(PairingScreen.Success, viewModel.uiState.value.screen)
     }
 
@@ -180,11 +218,16 @@ class PairingViewModelTest {
     private class FakePairingRepository(
         private val requireReplacement: Boolean = true,
         private val supported: Boolean? = !requireReplacement,
+        private val flexible: Boolean = false,
     ) : PairingRepository {
         val replaceValues = mutableListOf<Boolean>()
         val modes = mutableListOf<PairingAuthorization>()
 
-        override suspend fun supportsAuthorization(session: StoredSession) = supported ?: error("offline")
+        override suspend fun authorizationSupport(session: StoredSession) = when (supported) {
+            null -> error("offline")
+            false -> PairingSupport.Legacy
+            true -> if (flexible) PairingSupport.SelectableHours else PairingSupport.OneHour
+        }
 
         override suspend fun approve(
             session: StoredSession,

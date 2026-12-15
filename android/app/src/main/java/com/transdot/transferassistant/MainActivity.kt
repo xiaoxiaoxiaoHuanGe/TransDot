@@ -270,7 +270,7 @@ private fun PairingContent(
     val context = androidx.compose.ui.platform.LocalContext.current
     val timelineRepository = remember { NetworkTimelineRepository(allowCleartext = BuildConfig.DEBUG, context = context.applicationContext) }
     val pairingFactory = remember { PairingViewModel.Factory(pairingRepository, sessionStore, bootstrapRepository, rebindRepository, BuildConfig.DEBUG, onSessionChanged) }
-    val timelineFactory = remember { TimelineViewModel.Factory(timelineRepository, sessionStore, notifier) }
+    val timelineFactory = remember { TimelineViewModel.Factory(timelineRepository, sessionStore, notifier, downloadDestinationManager) }
     val browserDevicesRepository = remember { NetworkBrowserDeviceRepository(allowCleartext = BuildConfig.DEBUG) }
     val browserDevicesFactory = remember { BrowserDevicesViewModel.Factory(browserDevicesRepository, sessionStore) }
     val lanHttpClient = remember { OkHttpClient() }
@@ -357,6 +357,10 @@ private fun PairingContent(
             onRetryUpload = { timelineViewModel.retryUpload(it) },
             onDismissUpload = timelineViewModel::dismissUpload,
             onDownload = timelineViewModel::download,
+            onDestinationPicked = timelineViewModel::onDestinationPicked,
+            onResolveConflict = timelineViewModel::resolveConflict,
+            onCancelDownload = timelineViewModel::cancelDownload,
+            onClearDownloadNotice = timelineViewModel::clearDownloadNotice,
             onDownloadResultConsumed = timelineViewModel::clearCompletedDownload,
             loadImage = timelineViewModel::loadImage,
             onLoadOlder = timelineViewModel::loadOlder,

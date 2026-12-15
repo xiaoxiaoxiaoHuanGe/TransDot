@@ -11,6 +11,7 @@ import com.transdot.transferassistant.data.ClaimedSession
 import com.transdot.transferassistant.data.PairingFailure
 import com.transdot.transferassistant.data.PairingPayload
 import com.transdot.transferassistant.data.PairingRepository
+import com.transdot.transferassistant.data.PairingSupport
 import com.transdot.transferassistant.data.SessionStore
 import com.transdot.transferassistant.data.StoredSession
 import com.transdot.transferassistant.data.RebindPayload
@@ -41,6 +42,7 @@ data class PairingUiState(
     val rebindPayload: RebindPayload? = null,
     val pairingDeviceName: String? = null,
     val authorization: PairingAuthorization? = null,
+    val support: PairingSupport? = null,
 )
 
 class PairingViewModel(
@@ -87,6 +89,7 @@ class PairingViewModel(
                 errorMessage = null,
                 pairingDeviceName = null,
                 authorization = null,
+                support = null,
             )
         }
     }
@@ -139,13 +142,13 @@ class PairingViewModel(
     private fun requestConfirmation(credential: PairingCredential, name: String) {
         val session = storedSession ?: return
         pendingCredential = credential
-        mutableUiState.update { it.copy(pairingDeviceName = name, authorization = null, errorMessage = null) }
+        mutableUiState.update { it.copy(pairingDeviceName = name, authorization = null, support = null, errorMessage = null) }
         viewModelScope.launch {
-            val result = runCatching { repository.supportsAuthorization(session) }
+            val result = runCatching { repository.authorizationSupport(session) }
             if (pendingCredential !== credential) return@launch
-            result.onSuccess { supported ->
-                val mode = if (supported) PairingAuthorization.Temporary else PairingAuthorization.Legacy
-                mutableUiState.update { it.copy(authorization = mode) }
+            result.onSuccess { support ->
+                val mode = if (support == PairingSupport.Legacy) PairingAuthorization.Legacy else PairingAuthorization.Temporary
+                mutableUiState.update { it.copy(authorization = mode, support = support) }
             }.onFailure {
                 mutableUiState.update { it.copy(errorMessage = "无法确认授权方式，请检查网络后重试。") }
             }
@@ -155,7 +158,7 @@ class PairingViewModel(
     fun selectAuthorization(mode: PairingAuthorization) {
         val state = mutableUiState.value
         if (state.pairingDeviceName == null || state.authorization == null || state.isSubmitting) return
-        if (state.authorization == PairingAuthorization.Legacy || mode == PairingAuthorization.Legacy) return
+        if (state.support?.allows(mode) != true) return
         mutableUiState.update { it.copy(authorization = mode) }
     }
 
@@ -173,7 +176,7 @@ class PairingViewModel(
 
     fun cancelBrowserPairing() {
         pendingCredential = null
-        mutableUiState.update { it.copy(pairingDeviceName = null, authorization = null, errorMessage = null) }
+        mutableUiState.update { it.copy(pairingDeviceName = null, authorization = null, support = null, errorMessage = null) }
     }
 
     fun cancelBootstrap() { pendingBootstrapSession = null; mutableUiState.update { it.copy(bootstrapPayload = null) } }

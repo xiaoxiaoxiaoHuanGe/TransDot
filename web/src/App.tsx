@@ -2018,7 +2018,7 @@ function PairingCard({ session, secondsRemaining, onRename }: { session: Pairing
         </ol>
         <div className="privacy-note">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5.5 5.8v5.7c0 4.2 2.7 7.6 6.5 9.1 3.8-1.5 6.5-4.9 6.5-9.1V5.8L12 3Z" /><path d="m9.2 12 1.8 1.8 3.8-4" /></svg>
-          在公用电脑上，请选择「临时 1 小时」。
+          在公用电脑上，建议在手机上选择临时授权。
         </div>
       </div>
 

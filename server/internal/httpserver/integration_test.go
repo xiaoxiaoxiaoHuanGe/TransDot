@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ type pairingFixture struct {
 	db      *sql.DB
 	handler http.Handler
 	request func(string, string, string, *http.Cookie) *http.Response
-	pair    func(*http.Cookie, string) pairedBrowser
+	pair    func(*http.Cookie, string, ...int) pairedBrowser
 }
 
 func newPairingFixture(t *testing.T) pairingFixture {
@@ -81,7 +82,7 @@ func newPairingFixture(t *testing.T) pairingFixture {
 		t.Fatalf("missing cookie %s", name)
 		return nil
 	}
-	pair := func(previousLogin *http.Cookie, mode string) pairedBrowser {
+	pair := func(previousLogin *http.Cookie, mode string, hours ...int) pairedBrowser {
 		t.Helper()
 		response := request("POST", "/api/v1/pairing/sessions", `{"device_name":"Office PC"}`, previousLogin)
 		var session struct {
@@ -93,7 +94,10 @@ func newPairingFixture(t *testing.T) pairingFixture {
 		if err := json.Unmarshal([]byte(session.QR), &qr); err != nil {
 			t.Fatal(err)
 		}
-		approve := map[string]string{"session_id": qr.SessionID, "qr_secret": qr.QRSecret}
+		approve := map[string]any{"session_id": qr.SessionID, "qr_secret": qr.QRSecret}
+		if len(hours) > 0 {
+			approve["temporary_hours"] = hours[0]
+		}
 		if mode != "" {
 			approve["authorization_mode"] = mode
 		}
@@ -165,6 +169,57 @@ func TestManualPairingRejectsInvalidModeAndUpgradeOnRetry(t *testing.T) {
 	decodeResponse(t, approve(`"temporary"`), http.StatusOK, nil)
 	decodeResponse(t, approve(`"temporary"`), http.StatusOK, nil)
 	decodeResponse(t, approve(`"trusted"`), http.StatusBadRequest, nil)
+}
+
+func TestTemporaryHoursAreBoundToThePairingApproval(t *testing.T) {
+	f := newPairingFixture(t)
+	var session struct {
+		Code string `json:"pairing_code"`
+	}
+	decodeResponse(t, f.request("POST", "/api/v1/pairing/sessions", "{}", nil), 201, &session)
+	approve := func(options string) *http.Response {
+		return f.request("POST", "/api/v1/pairing/approve", `{"pairing_code":"`+session.Code+`",`+options+`}`, nil)
+	}
+	const temporary = `"authorization_mode":"temporary"`
+	for _, hours := range []string{`"2"`, "2.0", "1.5", "0", "4", "-1", "true", "null"} {
+		decodeResponse(t, approve(temporary+`,"temporary_hours":`+hours), 400, nil)
+	}
+	decodeResponse(t, approve(`"authorization_mode":"trusted","temporary_hours":2`), 400, nil)
+	decodeResponse(t, approve(`"temporary_hours":1`), 400, nil)
+	decodeResponse(t, approve(temporary+`,"temporary_hours":2`), 200, nil)
+	decodeResponse(t, approve(temporary+`,"temporary_hours":2`), 200, nil)
+	decodeResponse(t, approve(temporary+`,"temporary_hours":3`), 400, nil)
+	decodeResponse(t, approve(temporary), 400, nil)
+}
+
+func TestTemporaryHoursControlExpiryAndKeepHistoryPrivate(t *testing.T) {
+	for _, hours := range []int{1, 2, 3} {
+		t.Run(strconv.Itoa(hours), func(t *testing.T) {
+			f := newPairingFixture(t)
+			decodeResponse(t, f.request("POST", "/api/v1/messages/text", `{"text":"archive"}`, nil), 201, nil)
+			start := time.Now()
+			b := f.pair(nil, "temporary", hours)
+			duration := time.Duration(hours) * time.Hour
+			if b.mode != "temporary" || b.expiry == nil || b.expiry.Before(start.Add(duration-time.Millisecond)) || b.expiry.After(time.Now().Add(duration)) {
+				t.Fatalf("mode %q, expiry %v, expected %d hours", b.mode, b.expiry, hours)
+			}
+			if b.login.MaxAge < hours*3600-5 || b.login.MaxAge > hours*3600 || b.login.Expires.Unix() != b.expiry.Unix() {
+				t.Fatalf("unexpected cookie max age or expiry: %d, %v", b.login.MaxAge, b.login.Expires)
+			}
+			var replay devices.Authorization
+			decodeResponse(t, f.request("GET", b.pollPath, "", b.pairing), 200, &replay)
+			if replay.ExpiresAt == nil || !replay.ExpiresAt.Equal(*b.expiry) {
+				t.Fatal("replaying the approved session changed its deadline")
+			}
+			var page messages.Page
+			decodeResponse(t, f.request("GET", "/api/v1/messages", "", b.login), 200, &page)
+			if len(page.Messages) != 0 {
+				t.Fatal("temporary login exposed earlier history")
+			}
+			decodeResponse(t, f.request("DELETE", "/api/v1/devices/browsers/"+b.id, "", nil), 204, nil)
+			decodeResponse(t, f.request("GET", "/api/v1/auth/session", "", b.login), 401, nil)
+		})
+	}
 }
 
 func TestTrustedPairingIncludesHistory(t *testing.T) {

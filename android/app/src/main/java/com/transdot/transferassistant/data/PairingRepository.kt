@@ -9,10 +9,22 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-enum class PairingAuthorization(val wireValue: String?) {
-    Temporary("temporary"),
+enum class PairingAuthorization(val wireValue: String?, val temporaryHours: Int? = null) {
+    Temporary("temporary", 1),
+    TwoHours("temporary", 2),
+    ThreeHours("temporary", 3),
     Trusted("trusted"),
     Legacy(null),
+}
+
+enum class PairingSupport {
+    Legacy, OneHour, SelectableHours;
+
+    fun allows(mode: PairingAuthorization): Boolean = when (this) {
+        Legacy -> mode == PairingAuthorization.Legacy
+        OneHour -> mode == PairingAuthorization.Temporary || mode == PairingAuthorization.Trusted
+        SelectableHours -> mode != PairingAuthorization.Legacy
+    }
 }
 
 sealed interface PairingCredential {
@@ -38,7 +50,7 @@ sealed class PairingFailure(message: String, cause: Throwable? = null) : Excepti
 }
 
 interface PairingRepository {
-    suspend fun supportsAuthorization(session: StoredSession): Boolean
+    suspend fun authorizationSupport(session: StoredSession): PairingSupport
     suspend fun approve(
         session: StoredSession,
         credential: PairingCredential,
@@ -51,16 +63,21 @@ interface PairingRepository {
 class NetworkPairingRepository(
     private val allowCleartext: Boolean,
 ) : PairingRepository {
-    override suspend fun supportsAuthorization(session: StoredSession): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun authorizationSupport(session: StoredSession): PairingSupport = withContext(Dispatchers.IO) {
         val response = request(session, "/api/v1/instance/info")
-        if (response.status == 404) return@withContext false
+        if (response.status == 404) return@withContext PairingSupport.Legacy
         if (response.status !in 200..299) throw mapFailure(response)
         // Older deployments serve the web client for unknown paths.
-        if (response.body.trimStart().startsWith("<")) return@withContext false
+        if (response.body.trimStart().startsWith("<")) return@withContext PairingSupport.Legacy
         val info = runCatching { JSONObject(response.body) }.getOrNull()
             ?: throw PairingFailure.Server("无法确认服务器支持的授权方式。")
-        val capabilities = info.optJSONArray("capabilities") ?: return@withContext false
-        (0 until capabilities.length()).any { capabilities.optString(it) == "pairing_authorization_v1" }
+        val capabilities = info.optJSONArray("capabilities") ?: return@withContext PairingSupport.Legacy
+        fun supports(name: String) = (0 until capabilities.length()).any { capabilities.optString(it) == name }
+        when {
+            !supports("pairing_authorization_v1") -> PairingSupport.Legacy
+            supports("temporary_duration_v1") -> PairingSupport.SelectableHours
+            else -> PairingSupport.OneHour
+        }
     }
 
     override suspend fun approve(
@@ -77,13 +94,19 @@ class NetworkPairingRepository(
                 "服务器已重置，请重新扫码连接服务器。"
             }
         }
-        // Never silently fall back to a permanent grant after a server change.
-        if (supportsAuthorization(session) != (authorization != PairingAuthorization.Legacy)) {
+        // Recheck at submission so a downgrade cannot change the selected duration.
+        val support = authorizationSupport(session)
+        if (!support.allows(authorization)) {
             throw PairingFailure.Server("服务器支持的授权方式已变化，请重新配对。")
         }
         val body = credentialBody(credential)
             .put("replace_existing", replaceExisting)
-            .apply { authorization.wireValue?.let { put("authorization_mode", it) } }
+            .apply {
+                authorization.wireValue?.let { put("authorization_mode", it) }
+                if (support == PairingSupport.SelectableHours) {
+                    authorization.temporaryHours?.let { put("temporary_hours", it) }
+                }
+            }
             .toString()
         val response = request(session, "/api/v1/pairing/approve", body)
         if (response.status !in 200..299) throw mapFailure(response)

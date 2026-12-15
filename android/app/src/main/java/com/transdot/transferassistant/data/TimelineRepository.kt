@@ -27,7 +27,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
@@ -212,27 +211,31 @@ class NetworkTimelineRepository(
         }
     }
 
-    override suspend fun download(session: StoredSession, message: TimelineMessage, destination: Uri, progress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
-        val attachment = message.file ?: throw TimelineFailure.NotFound()
-        val response = executeStreaming(session, attachment.downloadUrl)
-        response.use {
-            val total = it.body.contentLength().takeIf { value -> value >= 0 } ?: attachment.sizeBytes
-            val output = requireNotNull(requireContext().contentResolver.openOutputStream(destination, "w")) { "无法打开目标文件。" }
-            output.use { stream -> copyWithProgress(it.body.byteStream(), stream, total, progress) }
+    override suspend fun download(session: StoredSession, message: TimelineMessage, destination: Uri, progress: (Long, Long) -> Unit) {
+        val attachment = message.file ?: throw TimelineFailure.Invalid("没有可下载的文件。")
+        if (attachment.status != "available") throw TimelineFailure.NotFound()
+        streamInto(session, attachment.downloadUrl, attachment.sizeBytes, progress) {
+            requireContext().contentResolver.openOutputStream(destination, "w")
+                ?: throw TimelineFailure.Invalid("无法打开目标文件。")
         }
     }
 
     override suspend fun loadImage(session: StoredSession, message: TimelineMessage, original: Boolean): Bitmap? = withContext(Dispatchers.IO) {
         val attachment = message.file ?: return@withContext null
-        val path = if (original && attachment.status == "available") attachment.downloadUrl else attachment.thumbnailUrl
-            ?: return@withContext null
-        val cacheFile = File(requireContext().cacheDir, "transfer-preview-${attachment.id}-${if (original) "full" else "thumb"}")
-        if (!cacheFile.exists() || cacheFile.length() == 0L) {
-            executeStreaming(session, path).use { response ->
-                FileOutputStream(cacheFile).use { output -> response.body.byteStream().copyTo(output, DEFAULT_BUFFER_SIZE) }
+        val full = original && attachment.status == "available"
+        val path = if (full) attachment.downloadUrl else attachment.thumbnailUrl ?: return@withContext null
+        val dir = requireContext().cacheDir
+        val cacheFile = File(dir, "transfer-preview-${attachment.id}-${if (full) "full" else "thumb"}")
+        if (cacheFile.length() == 0L || (full && cacheFile.length() != attachment.sizeBytes)) {
+            val partial = File.createTempFile("preview-", ".part", dir)
+            try {
+                streamInto(session, path, if (full) attachment.sizeBytes else null, { _, _ -> }) { FileOutputStream(partial) }
+                if (!partial.renameTo(cacheFile)) throw IOException("无法保存预览")
+            } finally {
+                partial.delete()
             }
         }
-        decodeSampledBitmap(cacheFile, if (original) 2400 else 900)
+        decodeSampledBitmap(cacheFile, if (full) 2400 else 900)
     }
 
     override fun connect(session: StoredSession, listener: TimelineRealtimeListener): RealtimeConnection {
@@ -284,17 +287,28 @@ class NetworkTimelineRepository(
         catch (failure: IOException) { throw TimelineFailure.Network(failure) }
     }
 
-    private fun executeStreaming(session: StoredSession, path: String): Response {
+    private suspend fun streamInto(
+        session: StoredSession,
+        path: String,
+        expected: Long?,
+        progress: (Long, Long) -> Unit,
+        output: () -> OutputStream,
+    ) {
         try {
-            val response = client.newCall(authorizedRequest(session, path).get().build()).execute()
-            if (!response.isSuccessful) {
-                val body = readLimited(response)
-                response.close()
-                throw mapFailure(response.code, body)
+            client.newCall(authorizedRequest(session, path).get().build()).consumeDownload { response, ensureActive ->
+                if (!response.isSuccessful) throw mapFailure(response.code, readLimited(response))
+                val length = response.body.contentLength()
+                if (expected != null && length >= 0 && length != expected) {
+                    throw TimelineFailure.Invalid("文件大小不符，请重新下载。")
+                }
+                ensureActive()
+                output().use { stream ->
+                    copyDownload(response.body.byteStream(), stream, expected ?: length, ensureActive, progress)
+                }
             }
-            return response
-        } catch (failure: TimelineFailure) { throw failure }
-        catch (failure: IOException) { throw TimelineFailure.Network(failure) }
+        } catch (failure: IOException) {
+            throw TimelineFailure.Network(failure)
+        }
     }
 
     private fun authorizedRequest(session: StoredSession, path: String) = Request.Builder()
@@ -429,19 +443,6 @@ class NetworkTimelineRepository(
         var sample = 1
         while (max(bounds.outWidth, bounds.outHeight) / sample > maxDimension * 2) sample *= 2
         return BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
-    }
-
-    private fun copyWithProgress(input: InputStream, output: OutputStream, total: Long, progress: (Long, Long) -> Unit) {
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        var copied = 0L
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            output.write(buffer, 0, count)
-            copied += count
-            progress(copied, total)
-        }
-        output.flush()
     }
 
     private fun requireContext() = context ?: throw TimelineFailure.Invalid("当前环境无法访问系统文件。")

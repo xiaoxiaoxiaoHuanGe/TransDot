@@ -37,6 +37,7 @@ var (
 	ErrNotInitialized      = errors.New("server has no Android master")
 	ErrInvalidPairing      = errors.New("pairing credential is invalid")
 	ErrInvalidMode         = errors.New("invalid pairing authorization mode")
+	ErrInvalidHours        = errors.New("invalid temporary authorization duration")
 	ErrPairingExpired      = errors.New("pairing session is expired")
 	ErrReplacementRequired = errors.New("an active Windows browser must be replaced")
 	ErrBrowserLimitReached = errors.New("maximum active browser device count reached")
@@ -53,6 +54,7 @@ type Session struct {
 
 type Credential struct {
 	AuthorizationMode string
+	TemporaryHours    *int
 	SessionID         string
 	QRSecret          string
 	Code              string
@@ -147,6 +149,14 @@ func (s *Service) Approve(ctx context.Context, credential Credential, masterDevi
 	if mode != "" && mode != devices.Trusted && mode != devices.Temporary {
 		return ErrInvalidMode
 	}
+	hours := credential.TemporaryHours
+	if hours != nil && (mode != devices.Temporary || *hours < 1 || *hours > 3) {
+		return ErrInvalidHours
+	}
+	if mode == devices.Temporary && hours == nil {
+		defaultHours := 1
+		hours = &defaultHours
+	}
 	now := s.now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -170,13 +180,15 @@ func (s *Service) Approve(ctx context.Context, credential Credential, masterDevi
 		return ErrBrowserLimitReached
 	}
 
-	// A retry may confirm the original decision but may never change its mode.
+	// Retrying may confirm the decision but must not change it or its time.
 	result, err := tx.ExecContext(ctx, `
 		UPDATE pairing_sessions
 		SET status = 'approved',
-		    approved_by_device_id = ?, approved_at = ?, authorization_mode = NULLIF(?, '')
-		WHERE id = ? AND (status = 'pending' OR (status='approved' AND COALESCE(authorization_mode, '')=?))
-	`, masterDeviceID, formatTime(now), mode, session.id, mode)
+		    approved_by_device_id = ?, approved_at = COALESCE(approved_at, ?),
+		    authorization_mode = NULLIF(?, ''), temporary_hours = ?
+		WHERE id = ? AND (status = 'pending' OR
+		    (status='approved' AND COALESCE(authorization_mode, '')=? AND temporary_hours IS ?))
+	`, masterDeviceID, formatTime(now), mode, hours, session.id, mode, hours)
 	if err != nil {
 		return fmt.Errorf("approve pairing session: %w", err)
 	}
@@ -233,14 +245,16 @@ func (s *Service) Poll(ctx context.Context, sessionID, browserToken string) (Pol
 	var storedBrowserHash []byte
 	var requestedDeviceName string
 	var mode string
+	var hours int
 	var browserDeviceID sql.NullString
 	err = tx.QueryRowContext(ctx, `
 		SELECT status, expires_at, browser_token_hash,
-		       requested_device_name, browser_device_id, COALESCE(authorization_mode, '')
+		       requested_device_name, browser_device_id, COALESCE(authorization_mode, ''),
+		       COALESCE(temporary_hours, 1)
 		FROM pairing_sessions WHERE id = ?
 	`, sessionID).Scan(
 		&status, &expiresAtRaw, &storedBrowserHash,
-		&requestedDeviceName, &browserDeviceID, &mode,
+		&requestedDeviceName, &browserDeviceID, &mode, &hours,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PollResult{}, ErrInvalidPairing
@@ -291,7 +305,7 @@ func (s *Service) Poll(ctx context.Context, sessionID, browserToken string) (Pol
 		}
 		return PollResult{Status: StatusApproved, BrowserToken: browserToken, Authorization: devices.Authorization{Mode: mode, ExpiresAt: devices.ExpiryTime(expiry)}}, nil
 	case StatusApproved:
-		return s.consumeApprovedSession(ctx, tx, sessionID, providedHash[:], browserToken, requestedDeviceName, mode, now)
+		return s.consumeApprovedSession(ctx, tx, sessionID, providedHash[:], browserToken, requestedDeviceName, mode, hours, now)
 	default:
 		return PollResult{}, fmt.Errorf("unknown pairing status %q", status)
 	}
@@ -427,6 +441,7 @@ func (s *Service) consumeApprovedSession(
 	browserToken string,
 	requestedDeviceName string,
 	mode string,
+	hours int,
 	now time.Time,
 ) (PollResult, error) {
 	var activeBrowsers int
@@ -458,7 +473,7 @@ func (s *Service) consumeApprovedSession(
 	}
 	var expiry sql.NullInt64
 	if mode == devices.Temporary {
-		expiry = sql.NullInt64{Valid: true, Int64: now.Add(time.Hour).UnixMilli()}
+		expiry = sql.NullInt64{Valid: true, Int64: now.Add(time.Duration(hours) * time.Hour).UnixMilli()}
 	}
 	auth := devices.Authorization{Mode: mode, ExpiresAt: devices.ExpiryTime(expiry)}
 	if _, err := tx.ExecContext(ctx, `
