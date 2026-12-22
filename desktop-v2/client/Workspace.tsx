@@ -25,7 +25,7 @@ import {
 import { downloadFilesInBrowser } from '../../web/src/browserDownloads'
 import { filePath, messageText, type Message, type Panel, type PanelAction, type Session } from './api'
 import { useInbox, type Alert } from './useInbox'
-import { useUploads, copyItem } from './transfers'
+import { useUploads } from './transfers'
 import { Composer } from './Composer'
 import { RecordRow } from './Records'
 import { Flyout, Sheet, TitleBar, Tool } from './controls'
@@ -59,7 +59,8 @@ export function Workspace({
   changeTheme: (m: Mode) => void
 }) {
   const inbox = useInbox(session, invalidate, onIdentity, alert)
-  const uploads = useUploads(inbox, alert)
+  const [uploadSuccess, setUploadSuccess] = useState<number>()
+  const uploads = useUploads(inbox, alert, () => { if (panel.quick) setUploadSuccess(focusVersion) })
   const input = useRef<HTMLTextAreaElement>(null)
   const searchInput = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -136,20 +137,37 @@ export function Workspace({
   useEffect(() => {
     if (quick && busyOverlay) act('expand')
   }, [quick, busyOverlay, act])
+  const [copying, setCopying] = useState<string>()
+  const request = useRef(0)
+  useEffect(() => {
+    if (!quick || temporary || inbox.signal.aborted) return
+    const timer = window.setTimeout(() => inbox.clipboard.warm(rows), 90)
+    return () => window.clearTimeout(timer)
+  }, [quick, temporary, rows, focusVersion, inbox.clipboard, inbox.signal])
+
+  useEffect(() => {
+    if (uploadSuccess === undefined) return
+    setUploadSuccess(undefined)
+    if (!uploads.preparing && !uploads.tasks.length && quick && uploadSuccess === focusVersion && !busyOverlay && !input.current?.value &&
+        !document.querySelector('.composer [aria-busy=true]')) act('hide')
+  }, [uploadSuccess, uploads.preparing, uploads.tasks, quick, focusVersion, busyOverlay, act])
+
   const copy = useCallback(
     async (item: Message) => {
+      const id = ++request.current
+      setCopying(item.id)
       try {
-        const text = await copyItem(item, inbox.signal)
-        if (inbox.signal.aborted) return false
-        if (quick) act('hide')
-        else alert(text)
+        if (!await inbox.clipboard.copy(item) || inbox.signal.aborted) return false
+        alert(item.type === 'image' ? '已复制图片' : item.type === 'text' ? '已复制' : '已复制文件名')
         return true
       } catch (e) {
         inbox.fail(e)
         return false
+      } finally {
+        if (id === request.current) setCopying(undefined)
       }
     },
-    [quick, act, alert, inbox.fail, inbox.signal]
+    [alert, inbox.fail, inbox.signal, inbox.clipboard]
   )
   const download = async () => {
     setDownloading(true)
@@ -165,7 +183,7 @@ export function Workspace({
   }
   const copySelection = async () => {
     try {
-      await navigator.clipboard.writeText(chosen.map(messageText).join('\n'))
+      if (!await inbox.clipboard.copy(chosen.map(messageText).join('\n'))) return
       alert('已复制 ' + chosen.length + ' 条文字或文件名')
       cancelSelection()
     } catch (e) {
@@ -480,6 +498,7 @@ export function Workspace({
               selecting={!quick && selecting}
               onSelect={() => toggle(item.id)}
               query={query}
+              copying={copying === item.id}
               onCopy={() => copy(item)}
               onOpen={() => setOverlay({ type: 'details', id: item.id, original: item })}
               onEdit={() => setOverlay({ type: 'edit', id: item.id, original: item })}

@@ -10,6 +10,8 @@ fn main() {
                 "configure_server",
                 "configure_shortcut",
                 "set_preference",
+                "manual_copy_image",
+                "manual_copy_text",
                 "copy_text",
                 "copy_image_png",
                 "clipboard_enabled",

@@ -120,6 +120,7 @@ export function Composer({
           <small className={tooLarge ? 'danger' : ''}>{Math.ceil(bytes / 1024)} / 100 KB</small>
         )}
         <button
+          aria-busy={sending}
           className="primary send"
           disabled={sending || !draft.trim() || tooLarge}
           onClick={() => void send()}

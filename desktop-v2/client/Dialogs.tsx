@@ -149,13 +149,18 @@ export function RecordDialog({
           {(item.type !== 'image' || url) && (
             <button
               className="primary"
+              disabled={busy}
               onClick={async () => {
-                if (await copy(item)) close()
-                else setError('复制失败，请检查剪贴板或下载原图。')
+                setBusy(true)
+                setError('')
+                try {
+                  if (await copy(item)) close()
+                  else setError('复制失败，请检查剪贴板或下载原图。')
+                } finally { setBusy(false) }
               }}
             >
               <Copy />
-              {item.type === 'file' ? '复制文件名' : '复制'}
+              {busy ? '正在复制…' : item.type === 'file' ? '复制文件名' : '复制'}
             </button>
           )}
         </div>

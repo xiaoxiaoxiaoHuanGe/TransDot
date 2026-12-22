@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/latest">下载 Android 版</a> ·
-  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.3.1">下载 Windows 版</a> ·
+  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.3.2">下载 Windows 版</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#局域网快传">局域网快传</a> ·
   <a href="docs/USAGE.md">部署与使用</a> ·
@@ -21,7 +21,7 @@
 
 TransDot 是自托管的**三端文字同步与文件传输工具**。在任一端主动发送文字，其他已连接设备同步显示。手机和网页可点一下复制，Windows 还可自动复制手机和可信网页发送的新文字。
 
-Windows 使用[独立单栏面板](desktop-v2/README.md)管理最近记录。按默认快捷键 `Ctrl + Alt + T` 打开快发窗，输入或粘贴文字后按 `Enter` 发送。再按一次快捷键或按 `Esc`，快发窗会原地收起，未发送的草稿会保留。右键托盘图标，选择「快捷键设置」即可更换按键组合。
+Windows 使用[独立单栏面板](desktop-v2/README.md)管理最近记录。按默认快捷键 `Ctrl + Alt + T` 打开快发窗，输入或粘贴文字后按 `Enter` 发送。快发窗复制后保持打开，发送成功且没有新草稿时自动收起。手动复制图片支持原图预加载和短时内存缓存，切换应用时也能写入 Windows 剪贴板。再按一次快捷键或按 `Esc`，快发窗会原地收起，未发送的草稿会保留。右键托盘图标，选择「快捷键设置」即可更换按键组合。
 
 设备通过二维码配对，无需注册第三方账号。共享时间线中的消息、上传文件和 SQLite 数据库保存在你的服务器上。
 

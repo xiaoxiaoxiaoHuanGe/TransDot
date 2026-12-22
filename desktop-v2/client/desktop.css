@@ -220,7 +220,7 @@ kbd { font:inherit; font-size:11px; padding:0 5px; line-height:19px; border:1px 
 .compact .records-empty { min-height:90%; }
 .records-empty svg { width:24px; height:24px; }
 .spinner { display:block; width:24px; height:24px; border-radius:50%; border:2px solid var(--edge); border-top-color:var(--accent); }
-.spin,.spinner { animation:spin .85s linear infinite; }
+.row-tools .copying svg,.spin,.spinner { animation:spin .85s linear infinite; }
 @keyframes spin {to { transform:rotate(360deg) }}
 .auth-message { gap:14px; }
 .auth-message .primary { margin-top:12px; min-height:38px; }

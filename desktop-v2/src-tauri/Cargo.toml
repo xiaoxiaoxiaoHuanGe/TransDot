@@ -1,6 +1,6 @@
 [package]
 name = "transdot_desktop"
-version = "2.3.1"
+version = "2.3.2"
 description = "TransDot Windows desktop receiver"
 edition = "2021"
 rust-version = "1.90"
@@ -20,7 +20,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 base64 = "0.22"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Security_Authentication_Identity", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

@@ -9,6 +9,7 @@ import {
   type Page,
   type Session,
 } from './api'
+import { PanelClipboard } from './clipboard'
 import { saveDeviceName } from './Pairing'
 
 export type Alert = (text: string, failure?: boolean) => void
@@ -35,6 +36,7 @@ export function useInbox(
   onIdentity: (session: Session) => void,
   alert: Alert
 ) {
+  const [clipboard] = useState(() => new PanelClipboard())
   const [messages, setMessages] = useState<Message[]>([])
   const [connected, setConnected] = useState<Status>('同步中')
   const [cursor, setCursor] = useState('')
@@ -72,6 +74,7 @@ export function useInbox(
     [signal]
   )
   const remove = useCallback((ids: Set<string>) => {
+    ids.forEach(id => clipboard.forget(id))
     setMessages((prev) => prev.filter((item) => !ids.has(item.id)))
     setResults((prev) => prev?.filter((item) => !ids.has(item.id)) ?? null)
   }, [])
@@ -94,6 +97,7 @@ export function useInbox(
       if (access.device_id !== session.device_id) return
       setHistory(access)
       // All cached pages, open previews and pending searches share this boundary.
+      clipboard.clear()
       epoch.current++
       setPermissions(epoch.current)
       setCursor('')
@@ -142,6 +146,7 @@ export function useInbox(
           changeHistory(data)
           break
         case 'file.expired': {
+          clipboard.forget(data.message_id)
           const expire = (m: Message): Message =>
             m.id === data.message_id && m.file ? { ...m, file: { ...m.file, status: 'expired' } } : m
           setMessages((prev) => prev.map(expire))
@@ -193,6 +198,7 @@ export function useInbox(
     document.addEventListener('visibilitychange', check)
     window.addEventListener('focus', check)
     return () => {
+      clipboard.clear()
       lifetime.abort()
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', check)
@@ -266,6 +272,7 @@ export function useInbox(
     loadingMore,
     more,
     history,
+    clipboard,
     permissions,
     requestAccess,
     search,

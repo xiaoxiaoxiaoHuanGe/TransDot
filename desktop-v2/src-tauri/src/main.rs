@@ -16,6 +16,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 mod session_profile;
 mod panel;
 mod downloads;
+mod clipboard;
 
 const DEFAULT_SHORTCUT: &str = "Ctrl+Alt+T";
 // Both windows may share the same WebView2 environment. Keep their arguments
@@ -436,6 +437,7 @@ fn main() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
+            clipboard::manual_copy_image, clipboard::manual_copy_text,
             get_settings, configure_server, configure_shortcut, set_preference, copy_text, copy_image_png,
             clipboard_enabled, receiver_diagnostic, panel::panel_action,
             downloads::lan_begin, downloads::lan_append, downloads::lan_finish,

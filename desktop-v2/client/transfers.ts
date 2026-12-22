@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { fileFingerprint, partitionRepeatedFiles } from '../../web/src/transferTools'
-import { api, ApiError, errorText, filePath, messageText, type Message } from './api'
+import { api, ApiError, errorText, type Message } from './api'
 import type { Inbox, Alert } from './useInbox'
 
 type Ticket = { upload_id: string; upload_url: string; thumbnail_upload_url?: string; kind: 'image' | 'file' }
@@ -33,11 +33,10 @@ function put<T>(url: string, data: Blob, signal: AbortSignal, progress?: (value:
   })
 }
 
-async function raster(blob: Blob, thumbnail: boolean) {
+async function thumbnailBlob(blob: Blob) {
   const image = await createImageBitmap(blob)
   try {
-    if (!thumbnail && image.width * image.height > 12000000) throw new Error('图片过大，请下载原图。')
-    const scale = thumbnail ? Math.min(1, 720 / Math.max(image.width, image.height)) : 1
+    const scale = Math.min(1, 720 / Math.max(image.width, image.height))
     const canvas = document.createElement('canvas')
     canvas.width = Math.max(1, Math.round(image.width * scale))
     canvas.height = Math.max(1, Math.round(image.height * scale))
@@ -47,7 +46,7 @@ async function raster(blob: Blob, thumbnail: boolean) {
     return new Promise<Blob>((resolve, reject) =>
       canvas.toBlob(
         (result) => (result ? resolve(result) : reject(new Error('无法转换图片。'))),
-        thumbnail ? 'image/jpeg' : 'image/png',
+        'image/jpeg',
         0.84
       )
     )
@@ -56,30 +55,7 @@ async function raster(blob: Blob, thumbnail: boolean) {
   }
 }
 
-export async function copyItem(item: Message, signal: AbortSignal) {
-  if (item.type !== 'image') {
-    await navigator.clipboard.writeText(messageText(item))
-    return item.type === 'text' ? '已复制' : '已复制文件名'
-  }
-  const url = filePath(item.file?.download_url)
-  if (!url || item.file?.status !== 'available') throw new Error('原图不可用。')
-  if (item.file.size_bytes > 12 * 1024 * 1024) throw new Error('图片超过 12 MB，请下载原图。')
-  const response = await fetch(url, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-    signal,
-    redirect: 'error',
-  })
-  if (!response.ok) throw new ApiError(response.status, '', '原图下载失败。')
-  const blob = await response.blob()
-  if (!blob.type.startsWith('image/') || blob.size > 12 * 1024 * 1024) throw new Error('此图片需下载后查看。')
-  const png = await raster(blob, false)
-  signal.throwIfAborted()
-  await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
-  return '已复制图片'
-}
-
-export function useUploads(inbox: Inbox, alert: Alert) {
+export function useUploads(inbox: Inbox, alert: Alert, onSent: () => void) {
   const [tasks, setTasks] = useState<Task[]>([])
   const [duplicates, setDuplicates] = useState<{ fresh: File[]; repeated: File[] } | null>(null)
   const fingerprints = useRef(new Set<string>())
@@ -95,13 +71,15 @@ export function useUploads(inbox: Inbox, alert: Alert) {
     update({ progress: 0, error: undefined })
     try {
       if (ticket.kind === 'image' && ticket.thumbnail_upload_url) {
-        await put(ticket.thumbnail_upload_url, await raster(file, true), inbox.signal)
+        await put(ticket.thumbnail_upload_url, await thumbnailBlob(file), inbox.signal)
       }
       const result = await put<Message>(ticket.upload_url, file, inbox.signal, (progress) =>
         update({ progress })
       )
+      if (!result?.id) throw new Error("未收到上传回执。")
       inbox.upsert(result)
       setTasks((prev) => prev.filter((t) => t.ticket.upload_id !== ticket.upload_id))
+      return true
     } catch (e) {
       fingerprints.current.delete(fileFingerprint(file))
       if (e instanceof ApiError && e.status === 401) inbox.fail(e)
@@ -157,16 +135,18 @@ export function useUploads(inbox: Inbox, alert: Alert) {
     } finally {
       setPreparing((n) => n - 1)
     }
+    let complete = true
     for (const task of prepared) {
-      if (inbox.signal.aborted) break
-      await upload(task)
+      if (inbox.signal.aborted) return
+      if (!await upload(task)) complete = false
     }
+    if (complete && !inbox.signal.aborted) onSent()
   }
   return {
     tasks,
     preparing,
     start,
-    retry: upload,
+    retry: async (task: Task) => { if (await upload(task)) onSent() },
     discard: (id: string) => setTasks((prev) => prev.filter((t) => t.ticket.upload_id !== id)),
     duplicates,
     resolveDuplicates: (files: File[]) => {

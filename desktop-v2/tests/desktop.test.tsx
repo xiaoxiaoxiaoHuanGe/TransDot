@@ -117,11 +117,12 @@ beforeEach(() => {
   localStorage.clear()
   Object.defineProperty(navigator, 'clipboard', {
     configurable: true,
-    value: { writeText: async (s: string) => copied.push(s) },
+    value: { writeText: async () => { throw new Error('Document is not focused') } },
   })
   Object.assign(window, {
     __TAURI_INTERNALS__: {
-      invoke: async (name: string, { action }: any = {}) => {
+      invoke: async (name: string, { action, text }: any = {}) => {
+        if (name === 'manual_copy_text') { copied.push(text); return }
         if (name === 'panel_action') {
           actions.push(action)
           if (action === 'expand') panel.quick = false
@@ -300,6 +301,47 @@ test('quick send waits for server success, guards IME and Shift+Enter, Esc retur
   await key('Escape')
   assert.equal(actions.at(-1), 'hide')
   assert.equal(input().value, '保留我')
+})
+
+test('manual quick copy stays open, even with automatic copying disabled', async () => {
+  panel.copyEnabled = false
+  await mount()
+  await mode(true)
+  await enterText('保留草稿')
+  await click('复制文字')
+  await click('复制文件名')
+  assert.deepEqual(copied, ['今天的清单', '清单.pdf'])
+  assert.equal(actions.includes('hide'), false)
+  assert.equal(input().value, '保留草稿')
+})
+
+test('switching focus while the original downloads does not block native copy or dismiss quick send', async () => {
+  await mount()
+  await mode(true)
+  let finish!: (response: Response) => void
+  const url = '/api/v1/files/photo/download'
+  const data = new Promise<Response>(resolve => { finish = resolve })
+  routes[url] = () => data
+  const previous = window.__TAURI_INTERNALS__.invoke
+  const images: number[][] = []
+  window.__TAURI_INTERNALS__.invoke = (async (name: string, args: any) => {
+    if (name === 'manual_copy_image') { images.push([...args]); return }
+    return previous(name, args)
+  }) as typeof previous
+  await act(async () => {
+    emit('message.created', { ...messages[2], id: 'photo', type: 'image', created_at: new Date().toISOString(),
+      file: { status:'available', original_filename:'photo.jpg', size_bytes:3, download_url:url } })
+  })
+  await click('复制图片')
+  assert.ok(byLabel('正在复制'))
+  await act(async () => {
+    window.dispatchEvent(new Event('blur'))
+    finish(new Response(new Uint8Array([1,2,3]), {headers:{'Content-Type':'image/jpeg'}}))
+    await new Promise(resolve => setTimeout(resolve, 20))
+  })
+  assert.deepEqual(images, [[1,2,3]])
+  assert.ok(host.querySelector('.copied'))
+  assert.equal(actions.includes('hide'),false)
 })
 
 test('failed send does not dismiss quick mode or lose either draft', async () => {

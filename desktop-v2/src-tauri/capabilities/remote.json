@@ -14,6 +14,8 @@
   },
   "permissions": [
     "core:default",
+    "allow-manual-copy-text",
+    "allow-manual-copy-image",
     "allow-copy-text",
     "allow-copy-image-png",
     "allow-clipboard-enabled",

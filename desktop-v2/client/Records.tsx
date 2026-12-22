@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Check,
+  LoaderCircle,
   Copy,
   Download,
   File,
@@ -109,6 +110,7 @@ export function RecordRow({
   selecting,
   onSelect,
   query,
+  copying,
   onCopy,
   onOpen,
   onEdit,
@@ -123,6 +125,7 @@ export function RecordRow({
   selecting: boolean
   onSelect: () => void
   query: string
+  copying: boolean
   onCopy: () => Promise<boolean>
   onOpen: () => void
   onEdit: () => void
@@ -145,6 +148,8 @@ export function RecordRow({
     return () => window.clearTimeout(id)
   }, [copied])
   const copy = async () => {
+    if (copying) return
+    setCopied(false)
     const success = await onCopy()
     if (alive.current) setCopied(success)
   }
@@ -209,10 +214,10 @@ export function RecordRow({
             </a>
           )}
           <Tool
-            label={label}
-            className={copied ? 'copied' : 'copy'}
-            disabled={item.type === 'image' && !download}
-            icon={copied ? Check : Copy}
+            label={copying ? '正在复制' : label}
+            className={copying ? 'copying' : copied ? 'copied' : 'copy'}
+            disabled={copying || (item.type === 'image' && !download)}
+            icon={copying ? LoaderCircle : copied ? Check : Copy}
             onClick={() => void copy()}
           />
           {!compact && (
