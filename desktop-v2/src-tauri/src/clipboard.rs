@@ -25,11 +25,21 @@ fn decode(data: &[u8]) -> Result<tauri::image::Image<'static>, String> {
     Ok(tauri::image::Image::new_owned(rgba.into_raw(),width,height))
 }
 
-fn retry(id: usize, mut write: impl FnMut() -> bool) -> Result<(),String> {
+// The Tauri plugin exposes arboard errors as Display strings.
+const OCCUPIED: &str = "The native clipboard is not accessible due to being held by another party.";
+
+fn retry(id: usize, mut write: impl FnMut() -> Result<(), String>) -> Result<(),String> {
     for delay in [0, 18, 45, 90] {
         if delay > 0 { std::thread::sleep(std::time::Duration::from_millis(delay)); }
         if LAST.load(Ordering::SeqCst) != id { return Err("已取消较早的复制。".into()); }
-        if write() { return Ok(()); }
+        match write() {
+            Ok(()) => return Ok(()),
+            Err(error) if error == OCCUPIED => continue,
+            Err(error) => {
+                eprintln!("[TransDot] clipboard write failed: {error}");
+                return Err("系统未能写入剪贴板，请重试。".into());
+            }
+        }
     }
     Err("剪贴板暂时被占用，请稍后重试。".into())
 }
@@ -45,7 +55,7 @@ pub async fn manual_copy_image(
     let bytes = data.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let image = decode(&bytes)?;
-        retry(id, || app.clipboard().write_image(&image).is_ok())
+        retry(id, || app.clipboard().write_image(&image).map_err(|e| e.to_string()))
     }).await.map_err(|_|"图片复制未完成，请重试。".to_string())?
 }
 
@@ -57,7 +67,7 @@ pub async fn manual_copy_text(
     if text.is_empty() || text.len() > 1024 * 1024 {return Err("文字为空或过长，请分批复制。".into());}
     let id = LAST.fetch_add(1,Ordering::SeqCst)+1;
     tauri::async_runtime::spawn_blocking(move || {
-        retry(id, || app.clipboard().write_text(text.clone()).is_ok())
+        retry(id, || app.clipboard().write_text(text.clone()).map_err(|e| e.to_string()))
     }).await.map_err(|_|"文字复制未完成，请重试。".to_string())?
 }
 
@@ -67,11 +77,14 @@ mod tests {
     #[test]
     fn clipboard_contention_is_bounded() {
         let mut calls = 0;
-        assert!(retry(0, || {calls+=1;calls==3}).is_ok());
+        assert!(retry(0, || {calls+=1; if calls==3 {Ok(())} else {Err(OCCUPIED.into())}}).is_ok());
         assert_eq!(calls,3);
         calls=0;
-        assert!(retry(0, || {calls+=1;false}).is_err());
+        assert!(retry(0, || {calls+=1;Err(OCCUPIED.into())}).is_err());
         assert_eq!(calls,4);
+        let error = retry(0, || { calls+=1; Err("conversion failed".into()) }).unwrap_err();
+        assert!(!error.contains("占用"));
+        assert_eq!(calls,5);
         assert!(retry(1, || panic!("stale write")).is_err());
     }
     #[test]

@@ -79,6 +79,7 @@ declare global {
                 options?: { headers: Record<string, string> }): Promise<T>
     }
     __transdotDesktopReceiver: {
+      manualWrite?<T>(write: () => Promise<T>): Promise<T>
       start(deviceID: string, listener: FeedListener): void
       refresh(): void
       stop(): void

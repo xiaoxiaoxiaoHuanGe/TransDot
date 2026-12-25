@@ -62,3 +62,35 @@ test('failed downloads can be retried and native errors are localized',async t=>
   const failed=new PanelClipboard(async()=>{throw Error('Document is not focused')})
   await assert.rejects(failed.copy('copy'),/复制失败/)
 })
+
+test('focused image copy uses cached PNG, falls back once on focus loss, no duplicate writes',async t=>{
+  const {panel,writes}=fixture(t)
+  let encodes=0, browser=0
+  const saved=new Map()
+  function stub(name,value){
+    saved.set(name,Object.getOwnPropertyDescriptor(globalThis,name))
+    Object.defineProperty(globalThis,name,{value,configurable:true})
+  }
+  t.after(()=>{for(const [key,desc] of saved) if(desc) Object.defineProperty(globalThis,key,desc); else delete globalThis[key]})
+  stub('document',{hasFocus:()=>true})
+  stub('ClipboardItem',class {constructor(data){this.data=data}})
+  stub('createImageBitmap',async()=>({width:3,height:2,close(){}}))
+  stub('OffscreenCanvas',class {
+    getContext(){return {drawImage(){}}}
+    async convertToBlob(){encodes++; return new Blob(['png'],{type:'image/png'})}
+  })
+  stub('navigator',{clipboard:{write:async ([item])=>{
+    assert.equal(item.data['image/png'].type,'image/png')
+    if(++browser===2) throw Error('Document is not focused')
+  }}})
+  await panel.copy(img())
+  assert.equal(writes.length,0)
+  await panel.copy(img())
+  assert.equal(browser,2)
+  assert.equal(encodes,1)
+  assert.equal(writes.length,1)
+  document.hasFocus=()=>false
+  await panel.copy(img())
+  assert.equal(browser,2)
+  assert.equal(writes.length,2)
+})

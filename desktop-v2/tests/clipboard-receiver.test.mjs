@@ -278,3 +278,19 @@ test('a slow REST response cannot roll back a newer socket change',async()=>{
   assert.deepEqual(r.events.filter(e=>e.type==='snapshot').at(-1).data.messages.map(x=>x.id),['live'])
   assert.deepEqual(r.copies(),['live'])
 })
+
+test('manual write cancels pending auto copy, suppresses collisions and releases after error', async()=>{
+  const r=await createMockReceiver()
+  const send=id=>r.sockets[0].receive('message.created',phoneText(id))
+  send('old')
+  let release
+  const pending=r.page.__transdotDesktopReceiver.manualWrite(()=>new Promise((_,reject)=>{release=reject}))
+  await settle()
+  send('during')
+  await settle()
+  release(Error('failed'))
+  await assert.rejects(pending,/failed/)
+  send('after')
+  await settle()
+  assert.deepEqual(r.copies(),['after'])
+})

@@ -3,8 +3,35 @@ import { ApiError, filePath, messageText, type Message } from './api'
 const MiB = 1024 * 1024
 const limit = 12 * MiB
 const ttl = 90_000
-type Entry = { bytes: Promise<Uint8Array>; size: number; until: number; id: string }
+type Entry = { bytes: Promise<Uint8Array>; png?: Promise<Blob>; size: number; until: number; id: string }
 type Invoke = (name: string, args: Uint8Array | { text: string }) => Promise<unknown>
+
+function focusedWriter() {
+  return typeof ClipboardItem !== 'undefined' && typeof OffscreenCanvas !== 'undefined' &&
+    typeof createImageBitmap === 'function' && typeof navigator.clipboard?.write === 'function' && document.hasFocus()
+}
+
+async function encodePng(bytes: Uint8Array) {
+  const bitmap = await createImageBitmap(new Blob([bytes.slice()]))
+  try {
+    const {width, height} = bitmap
+    if (!width || !height || width * height > 12_000_000) throw Error('图片像素尺寸超限')
+    const canvas = new OffscreenCanvas(width, height)
+    const context = canvas.getContext('2d')
+    if (!context) throw Error('无法转换图片')
+    context.drawImage(bitmap, 0, 0)
+    return await canvas.convertToBlob({type:'image/png'})
+  } finally { bitmap.close() }
+}
+
+function preparedPng(entry: Entry, bytes: Uint8Array) {
+  if (entry.png) return entry.png
+  const pending = encodePng(bytes)
+  entry.png = pending
+  const discard = () => { if (entry.png === pending) entry.png = undefined }
+  pending.then(blob => { if (blob.size > 4 * MiB) discard() }, discard)
+  return pending
+}
 
 async function readImage(url: string, signal: AbortSignal) {
   const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal, redirect: 'error' })
@@ -76,7 +103,15 @@ export class PanelClipboard {
   warm(items: Message[]) {
     for (const item of items.slice(0, 2)) {
       if (item.type !== 'image' || !item.file || item.file.size_bytes > 4 * MiB) continue
-      try { this.image(item) } catch { /* Preloading never blocks manual copying. */ }
+      try {
+        const entry = this.image(item)
+        if (item === items[0] && focusedWriter()) {
+          entry.bytes.then(bytes => {
+            if (entry.until > Date.now() && [...this.entries.values()].includes(entry))
+              return preparedPng(entry, bytes)
+          }).catch(() => {}) // Native copying remains available.
+        }
+      } catch { /* Preloading never blocks manual copying. */ }
     }
   }
 
@@ -91,12 +126,33 @@ export class PanelClipboard {
       if (error instanceof ApiError) throw error
       throw new Error('原图下载失败，请检查网络后重试。')
     }
-    if (revision !== this.revision) return false
-    if (image && (image.until <= Date.now() || ![...this.entries.values()].includes(image))) return false
-    try {
-      if (bytes) await this.invoke('manual_copy_image', bytes)
-      else await this.invoke('manual_copy_text', { text: typeof item === 'string' ? item : messageText(item) })
+    const current = () => revision === this.revision && (!image ||
+      (image.until > Date.now() && [...this.entries.values()].includes(image)))
+    if (!current()) return false
+    const write = async () => {
+      if (!current()) return false
+      if (bytes && image) {
+        if (focusedWriter()) {
+          try {
+            const png = await preparedPng(image, bytes)
+            if (!current()) return false
+            if (focusedWriter()) {
+              await navigator.clipboard.write([new ClipboardItem({'image/png': png})])
+              return current()
+            }
+          } catch {
+            // WebView2 can lose focus during decode or decline clipboard access.
+            // Only a rejected write may fall back to the original encoded bytes.
+          }
+        }
+        if (!current()) return false
+        await this.invoke('manual_copy_image', bytes)
+      } else await this.invoke('manual_copy_text', { text: typeof item === 'string' ? item : messageText(item) })
       return revision === this.revision
+    }
+    try {
+      const queue = typeof window !== 'undefined' && window.__transdotDesktopReceiver?.manualWrite
+      return await (queue ? queue(write) : write())
     } catch (error) {
       if (revision !== this.revision) return false
       const message = typeof error === 'string' && /[\u4e00-\u9fff]/.test(error) ? error : '复制失败，请稍后重试。'

@@ -22,9 +22,9 @@ test('the remote WebView selects a stable per-user profile before navigation', (
   assert.doesNotMatch(profiles, /read_dir\(/, 'never choose from previous Windows logons')
 })
 test('desktop version is consistent across installer, Rust binary and package', () => {
-  assert.equal(JSON.parse(read('package.json')).version, '2.4.0')
-  assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, '2.4.0')
-  assert.match(read('src-tauri/Cargo.toml'), /^version = "2\.4\.0"\s*$/m)
+  assert.equal(JSON.parse(read('package.json')).version, '2.4.1')
+  assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, '2.4.1')
+  assert.match(read('src-tauri/Cargo.toml'), /^version = "2\.4\.1"\s*$/m)
 })
 test('the settings and main WebViews share background arguments for a shared Windows profile',()=>{
   const main=read('src-tauri/src/main.rs')

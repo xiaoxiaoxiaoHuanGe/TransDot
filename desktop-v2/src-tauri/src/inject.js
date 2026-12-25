@@ -11,6 +11,26 @@
   let ownDeviceId = "";
   let lifetime = new AbortController();
   let counter = 0;
+  // Both the packaged panel and the background receiver share this document.
+  let tail = Promise.resolve();
+  let manual = 0;
+  function enqueue(write) {
+    const result = tail.then(write);
+    tail = result.catch(() => {});
+    return result;
+  }
+  function manualWrite(write) {
+    ++counter;
+    ++manual;
+    return enqueue(write).finally(() => { --manual; });
+  }
+  function automatic(id, name, args) {
+    return enqueue(async () => {
+      if (manual || id !== counter || closed) return false;
+      await invoke(name, args);
+      return true;
+    });
+  }
   let pollTimer = null;
   let polling = false;
   let latestInitialized = false;
@@ -102,6 +122,7 @@
       for (const id of seen) { seen.delete(id); if (seen.size <= 512) break; }
     }
     seen.add(message.id);
+    if (manual) return;
     const requestId = ++counter;
     const {signal} = lifetime;
     await updateStatus('收到新' + (message.type === 'text' ? '文字' : '图片') + '，准备写入');
@@ -112,7 +133,7 @@
       }
       if (requestId !== counter) return;
       if (message.type === "text" && typeof message.text_content === "string") {
-        await invoke("copy_text", {text: message.text_content});
+        if (!await automatic(requestId, "copy_text", {text: message.text_content})) return;
         await updateStatus('最新文字已写入 Windows 剪贴板');
       } else if (message.type === "image" &&
                  message.file?.status === "available" &&
@@ -125,7 +146,7 @@
         if (blob.size > 12*1024*1024 || !blob.type.startsWith("image/")) return;
         const data = await imageAsPngBase64(blob);
         if (data && requestId === counter) {
-          await invoke("copy_image_png", {data});
+          if (!await automatic(requestId, "copy_image_png", {data})) return;
           await updateStatus('最新图片已写入 Windows 剪贴板');
         }
       }
@@ -289,6 +310,7 @@
     } else void pollNewMessages();
   }
   window.__transdotDesktopReceiver = {
+    manualWrite,
     start(deviceId, listener) {
       stop();
       closed = false;
