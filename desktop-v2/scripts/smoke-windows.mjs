@@ -82,7 +82,13 @@ function phone(name, size, hash) {
 }
 const profile = join(process.env.APPDATA, 'com.transdot.desktop.light')
 const path = join(profile, 'desktop-v2.json')
-const exe = resolve('src-tauri/target/release/transdot_desktop.exe')
+const exe = join(runnerTemp, 'TransDot Install', 'transdot_desktop.exe')
+// Tauri patches the bundle marker for NSIS and restores the build output.
+const built = await readFile(resolve('src-tauri/target/release/transdot_desktop.exe'))
+const marker = built.indexOf('__TAURI_BUNDLE_TYPE_VAR_UNK')
+assert.ok(marker >= 0, 'Expected Tauri bundle marker in build output')
+built.write('__TAURI_BUNDLE_TYPE_VAR_NSS', marker, 'ascii')
+assert.equal(digest(await readFile(exe)), digest(built), 'Unexpected changes in installed executable')
 let snapshots = 0
 let sockets = 0
 let fetches = 0

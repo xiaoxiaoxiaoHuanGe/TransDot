@@ -57,10 +57,6 @@ jobs:
       - name: Build Windows installer
         working-directory: desktop-v2
         run: npm run build
-      - name: Verify installed panel and quick activation with a local-only API
-        working-directory: desktop-v2
-        timeout-minutes: 3
-        run: npm run smoke:windows
       - name: Verify installer and make SHA-256 checksum
         shell: pwsh
         run: |
@@ -83,9 +79,10 @@ jobs:
           $dest = Join-Path $env:RUNNER_TEMP 'TransDot Install'
           $process = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$dest" -Wait -PassThru -WindowStyle Hidden
           if ($process.ExitCode -ne 0) { throw "Installer exited $($process.ExitCode)" }
-          $installed = Get-FileHash (Join-Path $dest 'transdot_desktop.exe')
-          $built = Get-FileHash 'desktop-v2/src-tauri/target/release/transdot_desktop.exe'
-          if ($installed.Hash -ne $built.Hash) { throw 'Installed executable differs from tested build' }
+      - name: Verify installed bytes, panel and quick activation with a local-only API
+        working-directory: desktop-v2
+        timeout-minutes: 3
+        run: npm run smoke:windows
       - name: Create official GitHub Release with installer
         shell: pwsh
         env:
