@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -23,6 +24,10 @@ func editTextMessage(auth deviceAuthenticator, service *messages.Service, hub *r
 		}
 		if err := decodeJSONBodyLimit(w, r, &body, messages.MaximumTextLen*6+1024); err != nil || body.Revision == nil {
 			writeError(w, 400, "INVALID_REQUEST", "Text and revision are required.")
+			return
+		}
+		if original, e := service.Get(r.Context(), r.PathValue("id")); e == nil && original.SharedHistory {
+			writeError(w, 403, "SHARED_READ_ONLY", "Shared history is read-only.")
 			return
 		}
 		message, err := service.Edit(r.Context(), r.PathValue("id"), body.Text, *body.Revision)
@@ -147,4 +152,36 @@ func visibleEvent(ctx context.Context, s *messages.Service, d deviceauth.Device,
 	}
 	_, err = s.Get(messages.WithViewer(ctx, d.ID), id)
 	return err == nil
+}
+
+func shareHistory(auth deviceAuthenticator, service *messages.Service, hub *realtime.Hub, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := authenticateMaster(w, r, auth, logger); !ok {
+			return
+		}
+		var body struct {
+			DeviceID string   `json:"device_id"`
+			IDs      []string `json:"message_ids"`
+		}
+		if decodeJSONBodyLimit(w, r, &body, 64*1024) != nil || body.DeviceID == "" || len(body.IDs) == 0 || len(body.IDs) > 500 {
+			writeError(w, 400, "INVALID_SELECTION", "Select 1 to 500 messages and a temporary device.")
+			return
+		}
+		added, err := service.ShareHistory(r.Context(), body.DeviceID, body.IDs)
+		if errors.Is(err, messages.ErrNotFound) {
+			writeError(w, 409, "SELECTION_UNAVAILABLE", "Temporary device or message unavailable.")
+			return
+		}
+		if err != nil {
+			writeMessageError(w, err, logger)
+			return
+		}
+		viewer := messages.WithViewer(r.Context(), body.DeviceID)
+		for _, id := range added {
+			if record, err := service.Get(viewer, id); err == nil {
+				hub.PublishTo(body.DeviceID, "message.shared", record)
+			}
+		}
+		writeJSON(w, 200, map[string]int{"added": len(added)})
+	}
 }

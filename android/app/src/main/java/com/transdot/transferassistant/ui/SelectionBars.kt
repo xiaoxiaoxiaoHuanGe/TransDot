@@ -52,6 +52,7 @@ internal fun SelectionTopBar(
 @Composable
 internal fun SelectionActions(
     onCopy: () -> Unit,
+    onShare: (() -> Unit)? = null,
     onDelete: () -> Unit,
     enabled: Boolean,
 ) {
@@ -70,6 +71,11 @@ internal fun SelectionActions(
                 Icon(painterResource(R.drawable.ic_copy), null, Modifier.size(21.dp))
                 Spacer(Modifier.size(AppSpacing.small))
                 Text("复制")
+            }
+            if (onShare != null) {
+                TextButton(onClick = onShare, enabled = enabled, modifier = Modifier.weight(1.35f).heightIn(min = 48.dp)) {
+                    Text("共享给设备")
+                }
             }
             TextButton(
                 onClick = onDelete,

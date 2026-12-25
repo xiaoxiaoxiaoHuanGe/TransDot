@@ -183,7 +183,10 @@ kbd { font:inherit; font-size:11px; padding:0 5px; line-height:19px; border:1px 
 .compact .composer textarea { min-height:40px; max-height:72px; }
 .compact .composer { margin-bottom:0; padding-top:10px; }
 .quick-label { height:30px; font-size:12px; color:var(--dim); box-shadow:none; padding-top:5px; }
-.compact .records { padding-top:0; }
+.compact .records { padding-block:0; scrollbar-width:thin; }
+.compact .row-tools .flyout > .tool { display:none; }
+.compact .sheet .full-text { max-height:calc(100dvh - 190px); overflow-wrap:anywhere; }
+.compact .sheet .preview { max-height:30dvh; }
 .compact .record-content { padding:8px 0; }
 .compact .kind { width:29px; height:29px; border-radius:9px; }
 .compact .kind svg { width:16px; height:16px; }

@@ -64,6 +64,7 @@ type AuthSession = {
 }
 
 type TimelineMessage = {
+  shared_history?: boolean
   revision?: number
   edited_at?: string
   id: string
@@ -814,9 +815,13 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   const applyRealtimeEvent = useCallback((event: RealtimeEnvelope) => {
     if (event.type === 'message.created' && isTimelineMessage(event.data)) {
       acceptCreatedMessage(event.data)
+    } else if (event.type === 'message.shared' && isTimelineMessage(event.data)) {
+      const shared = event.data
+      knownMessageIDsRef.current.add(shared.id)
+      setMessages(current => mergeMessages(current, [shared]))
     } else if (event.type === 'message.updated' && isTimelineMessage(event.data)) {
       const changed = event.data
-      setMessages((current) => current.map((message) => message.id === changed.id ? changed : message))
+      setMessages((current) => current.map((message) => message.id === changed.id ? { ...changed, shared_history: message.shared_history } : message))
       setSearchResults([])
     } else if (event.type === 'history.changed') {
       const access = event.data as HistoryAccess
@@ -1435,7 +1440,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
           {selecting ? <>
             <button className="batch-action" type="button" disabled={!messages.length} title="仅选择当前已加载的消息" onClick={() => setSelectedIDs(selectedIDs.size === messages.length ? new Set() : new Set(messages.map((message) => message.id)))}>{selectedIDs.size && selectedIDs.size === messages.length ? '取消全选' : '全选已加载'}</button>
             <span className="selection-count">已选 {selectedIDs.size}</span>
-            <button className="batch-action" disabled={!selectedIDs.size || deleting} onClick={() => setDeleteTargets(messages.filter((message) => selectedIDs.has(message.id)))}>删除</button>
+            <button className="batch-action" disabled={!selectedIDs.size || deleting || messages.some(m => selectedIDs.has(m.id) && m.shared_history)} onClick={() => setDeleteTargets(messages.filter((message) => selectedIDs.has(message.id)))}>删除</button>
             <button className="batch-action" onClick={() => { setSelecting(false); setSelectedIDs(new Set()) }}>退出</button>
           </> : downloadSelectionOpen ? (
             <>
@@ -1518,8 +1523,8 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
                       {!downloadSelectionOpen && !selecting && (
                         <MessageActions
                           onCopy={() => copyMessages(group.messages)}
-                          onDelete={() => setDeleteTargets(group.messages)}
-                          onEdit={message.type === 'text' && editSupported && !sending ? () => { beginEdit(message); composerInput.current?.focus() } : undefined}
+                          onDelete={group.messages.some(m => m.shared_history) ? undefined : () => setDeleteTargets(group.messages)}
+                          onEdit={!message.shared_history && message.type === 'text' && editSupported && !sending ? () => { beginEdit(message); composerInput.current?.focus() } : undefined}
                           copyLabel={group.messages.length > 1 ? '复制这组文件名' : message.type === 'text' ? '复制消息' : '复制文件名'}
                           deleteLabel={group.messages.length > 1 ? '删除这组消息' : '删除消息'}
                         />
@@ -1736,13 +1741,13 @@ function groupTimelineMessages(messages: TimelineMessage[]): TimelineGroup[] {
   return groups
 }
 
-function MessageActions({ onCopy, onDelete, onEdit, copyLabel, deleteLabel }: { onCopy: () => Promise<boolean>, onDelete: () => void, onEdit?: () => void, copyLabel: string, deleteLabel: string }) {
+function MessageActions({ onCopy, onDelete, onEdit, copyLabel, deleteLabel }: { onCopy: () => Promise<boolean>, onDelete?: () => void, onEdit?: () => void, copyLabel: string, deleteLabel: string }) {
   return (
     <div className="message-actions" aria-label="消息操作">
       <CopyButton onCopy={onCopy} label={copyLabel} />
       <ActionMenu label="更多消息操作">
         {onEdit && <button type="button" onClick={onEdit} aria-label="编辑文本"><Glyph name="edit" />编辑</button>}
-        <button className="message-action--delete" type="button" onClick={onDelete} aria-label={deleteLabel}><TrashIcon />删除</button>
+        {onDelete && <button className="message-action--delete" type="button" onClick={onDelete} aria-label={deleteLabel}><TrashIcon />删除</button>}
       </ActionMenu>
     </div>
   )
@@ -1874,7 +1879,7 @@ function ImageViewer({ images, index, confirming, onDelete, onIndexChange, onClo
         <button type="button" className="viewer-back" autoFocus onClick={onClose} aria-label="返回" title="返回"><Glyph name="back" /><span>返回</span></button>
         <span className="viewer-counter" aria-live="polite">{index + 1} / {images.length}</span>
         <div className="viewer-actions" role="group" aria-label="图片操作">
-          <button type="button" className="viewer-delete" ref={remove} onClick={() => onDelete(message)}><TrashIcon />删除</button>
+          {!message.shared_history && <button type="button" className="viewer-delete" ref={remove} onClick={() => onDelete(message)}><TrashIcon />删除</button>}
           {available ? <>
             <button type="button" aria-pressed={original} onClick={() => setOriginal(!original)}>
               <Glyph name={original ? 'zoomOut' : 'zoomIn'} />{original ? '适应窗口' : '查看原图'}

@@ -274,7 +274,7 @@ export function Pairing({
       {browser && (
         <p className="privacy">
           <ShieldCheck />
-          公用电脑请选择「临时 1 小时」
+          公用电脑建议选择临时授权
         </p>
       )}
     </section>

@@ -35,6 +35,7 @@ var (
 )
 
 type Message struct {
+	SharedHistory           bool        `json:"shared_history,omitempty"`
 	Revision                int         `json:"revision"`
 	EditedAt                *time.Time  `json:"edited_at,omitempty"`
 	ID                      string      `json:"id"`
@@ -145,7 +146,7 @@ func (s *Service) List(ctx context.Context, before string, limit int) (Page, err
 		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
 		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
 		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
-		       f.expires_at, f.expired_reason, f.thumbnail_key
+		       f.expires_at, f.expired_reason, f.thumbnail_key, ` + sharedColumn(ctx) + `
 		FROM messages m
 		JOIN devices d ON d.id = m.source_device_id
 		LEFT JOIN files f ON f.message_id = m.id
@@ -226,7 +227,7 @@ func (s *Service) Search(ctx context.Context, queryText string) ([]Message, erro
 		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
 		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
 		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
-		       f.expires_at, f.expired_reason, f.thumbnail_key
+		       f.expires_at, f.expired_reason, f.thumbnail_key, `+sharedColumn(ctx)+`
 		FROM (`+hits+`) AS hits
 		JOIN messages m ON m.id = hits.message_id
 		JOIN devices d ON d.id = m.source_device_id
@@ -252,7 +253,7 @@ func (s *Service) Context(ctx context.Context, messageID string) (Context, error
 		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
 		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
 		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
-		       f.expires_at, f.expired_reason, f.thumbnail_key
+		       f.expires_at, f.expired_reason, f.thumbnail_key, `+sharedColumn(ctx)+`
 		FROM messages m JOIN devices d ON d.id = m.source_device_id
 		LEFT JOIN files f ON f.message_id = m.id
 		WHERE m.deleted_at IS NULL AND `+visibility(ctx)+`
@@ -272,7 +273,7 @@ func (s *Service) Context(ctx context.Context, messageID string) (Context, error
 		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
 		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
 		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
-		       f.expires_at, f.expired_reason, f.thumbnail_key
+		       f.expires_at, f.expired_reason, f.thumbnail_key, `+sharedColumn(ctx)+`
 		FROM messages m JOIN devices d ON d.id = m.source_device_id
 		LEFT JOIN files f ON f.message_id = m.id
 		WHERE m.deleted_at IS NULL AND `+visibility(ctx)+`
@@ -298,7 +299,7 @@ func (s *Service) messageByID(ctx context.Context, messageID string) (Message, e
 		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
 		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
 		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
-		       f.expires_at, f.expired_reason, f.thumbnail_key
+		       f.expires_at, f.expired_reason, f.thumbnail_key, `+sharedColumn(ctx)+`
 		FROM messages m JOIN devices d ON d.id = m.source_device_id
 		LEFT JOIN files f ON f.message_id = m.id
 		WHERE m.id = ? AND m.deleted_at IS NULL AND `+visibility(ctx)+`
@@ -327,7 +328,7 @@ func scanMessage(scan func(...any) error) (Message, error) {
 	if err := scan(
 		&message.ID, &message.Type, &batchID, &message.SourceDeviceID,
 		&message.SourceDeviceType, &message.SourceDeviceName, &message.SourceAuthorizationMode, &textContent, &createdAtRaw, &metadataExpiresAt, &message.Revision, &editedAt,
-		&fileID, &filename, &mimeType, &fileSize, &fileStatus, &fileExpiresAt, &expiredReason, &thumbnailKey,
+		&fileID, &filename, &mimeType, &fileSize, &fileStatus, &fileExpiresAt, &expiredReason, &thumbnailKey, &message.SharedHistory,
 	); err != nil {
 		return Message{}, err
 	}

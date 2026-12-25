@@ -83,7 +83,7 @@ export function Workspace({
   const query = !quick && finding ? inbox.search.trim() : ''
   const busyOverlay = !!overlay || !!uploads.duplicates
   const rows = useMemo(() => {
-    if (quick) return inbox.messages.slice(0, 2)
+    if (quick) return inbox.messages
     const matches = query
       ? [
           ...(inbox.results ||
@@ -128,15 +128,15 @@ export function Workspace({
   }, [finding, quick])
   useEffect(() => {
     if (list.current) list.current.scrollTop = 0
-  }, [query, filter, quick])
+  }, [query, filter, quick, focusVersion])
   useEffect(() => {
     if (!inbox.permissions) return
     setOverlay(undefined)
     cancelSelection()
   }, [inbox.permissions])
   useEffect(() => {
-    if (quick && busyOverlay) act('expand')
-  }, [quick, busyOverlay, act])
+    if (quick && busyOverlay && overlay?.type !== 'details') act('expand')
+  }, [quick, busyOverlay, overlay?.type, act])
   const [copying, setCopying] = useState<string>()
   const request = useRef(0)
   useEffect(() => {
@@ -211,7 +211,7 @@ export function Workspace({
     } else if (!selecting && (e.key === 'Enter' || (e.ctrlKey && e.key.toLowerCase() === 'c'))) {
       e.preventDefault()
       if (!e.repeat) void copy(item)
-    } else if (!quick && !selecting && e.key === 'Delete') {
+    } else if (!quick && !selecting && !item.shared_history && e.key === 'Delete') {
       e.preventDefault()
       setOverlay({ type: 'delete', ids: [item.id] })
     }
@@ -426,7 +426,7 @@ export function Workspace({
                 <Tool
                   icon={Trash2}
                   label="删除所选"
-                  disabled={!chosen.length}
+                  disabled={!chosen.length || chosen.some(item => item.shared_history)}
                   onClick={() => setOverlay({ type: 'delete', ids: chosen.map((m) => m.id) })}
                 />
                 <Tool icon={X} label="退出多选" onClick={cancelSelection} />
@@ -527,7 +527,7 @@ export function Workspace({
               )}
             </div>
           )}
-          {!quick && !query && !!inbox.cursor && (
+          {!query && !!inbox.cursor && (
             <button className="load-more link" disabled={inbox.loadingMore} onClick={() => void inbox.more()}>
               {inbox.loadingMore ? '正在加载…' : '加载更早记录'}
             </button>

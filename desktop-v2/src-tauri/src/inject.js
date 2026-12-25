@@ -92,7 +92,7 @@
     }
   }
   async function onCreated(message) {
-    if (!message || typeof message.id !== "string" || !["text", "image"].includes(message.type) ||
+    if (!message || message.shared_history || typeof message.id !== "string" || !["text", "image"].includes(message.type) ||
         message.source_device_id === ownDeviceId || seen.has(message.id)) return;
     // Servers predating temporary access omit this field. Never let a
     // temporary sender overwrite or cancel a pending trusted clipboard write.
@@ -237,12 +237,13 @@
         try {
           const packet = JSON.parse(event.data);
           if (packet.type === "message.created") void onCreated(packet.data);
+          if (packet.type === "message.shared" && packet.data?.id) seen.add(packet.data.id);
           if (packet.type === "device.replaced" ||
               (["device.revoked", "device.expired"].includes(packet.type) && packet.data?.id === ownDeviceId)) {
             invalidate();
             return;
           }
-          if (polling && ["message.created", "message.updated", "message.deleted", "file.expired", "device.updated"].includes(packet.type)) {
+          if (polling && ["message.created", "message.shared", "message.updated", "message.deleted", "file.expired", "device.updated"].includes(packet.type)) {
             // Do not let an older in-flight REST snapshot undo this live event.
             snapshotEpoch++;
             queuedRefresh = true;

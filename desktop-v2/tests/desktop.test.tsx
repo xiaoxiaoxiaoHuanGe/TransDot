@@ -303,6 +303,28 @@ test('quick send waits for server success, guards IME and Shift+Enter, Esc retur
   assert.equal(input().value, '保留我')
 })
 
+test('quick records scroll beyond three, right click copies or shows full text without expanding', async () => {
+  await mount()
+  await mode(true)
+  await act(async () => emit('message.created', {...messages[1], id:'extra', created_at:new Date().toISOString()}))
+  assert.equal(host.querySelectorAll('[data-record]').length,4)
+  const openMenu = async () => {
+    const event = new view.MouseEvent('contextmenu', {bubbles:true, cancelable:true,clientX:25,clientY:260})
+    await act(async () => { host.querySelector('[data-record]')!.dispatchEvent(event as any) })
+    assert.equal(event.defaultPrevented,true)
+    return [...host.querySelectorAll<HTMLButtonElement>('.flyout-panel button')]
+  }
+  const buttons = await openMenu()
+  assert.deepEqual(buttons.map(b => b.textContent),['复制文字','查看全文'])
+  await act(async () => buttons[0].click())
+  assert.deepEqual(copied,['今天的清单'])
+  const more = await openMenu()
+  await act(async () => more[1].click())
+  assert.ok(host.querySelector('.full-text'))
+  assert.equal(actions.includes('expand'), false)
+  assert.equal(actions.includes('hide'), false)
+})
+
 test('manual quick copy stays open, even with automatic copying disabled', async () => {
   panel.copyEnabled = false
   await mount()
@@ -342,6 +364,19 @@ test('switching focus while the original downloads does not block native copy or
   assert.deepEqual(images, [[1,2,3]])
   assert.ok(host.querySelector('.copied'))
   assert.equal(actions.includes('hide'),false)
+})
+
+test('shared history uses original order and stays read-only on the target', async () => {
+  await mount()
+  const item = { ...messages[0], id:'shared', shared_history:true, created_at:'2025-02-01T01:00:00Z' }
+  await act(async () => { emit('message.shared',item); emit('message.shared',item) })
+  const records = [...host.querySelectorAll('[data-record]')]
+  assert.equal(records.length,4)
+  assert.equal(records.at(-1)?.getAttribute('data-record'),'shared')
+  await act(async () => {records.at(-1)!.dispatchEvent(new view.MouseEvent('contextmenu',{bubbles:true}) as any)})
+  assert.deepEqual([...host.querySelectorAll('.flyout-panel button')].map(b=>b.textContent),['复制文字','查看全文'])
+  await act(async () => emit('message.deleted',{message_id:'shared'}))
+  assert.equal(host.querySelector('[data-record=shared]'),null)
 })
 
 test('failed send does not dismiss quick mode or lose either draft', async () => {
@@ -507,7 +542,7 @@ test('a native hotkey refreshes from the current connection and never spawns ano
   await mode(true)
   assert.equal(refreshed, 1)
   assert.equal(starts, 1)
-  assert.ok(host.querySelectorAll('[data-record]').length <= 2)
+  assert.equal(host.querySelectorAll('[data-record]').length, 3)
 })
 
 test('a second hotkey press hides without sending and reopening keeps the unsent draft and connection', async () => {

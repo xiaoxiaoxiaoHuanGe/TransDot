@@ -8,7 +8,7 @@ use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Web
 const ENTRY: &str = "/.transdot/panel";
 pub const WIDTH: f64 = 464.0;
 pub const HEIGHT: f64 = 708.0;
-const QUICK_HEIGHT: f64 = 284.0;
+const QUICK_HEIGHT: f64 = 312.0;
 const MIN_WIDTH: f64 = 356.0;
 const MIN_HEIGHT: f64 = 454.0;
 
@@ -29,7 +29,7 @@ pub struct Panel(Mutex<Layout>);
 
 impl Layout {
     fn dismiss_on_shortcut(&self, visible: bool, minimized: bool) -> bool {
-        self.ready && self.quick && visible && !minimized
+        self.ready && visible && !minimized
     }
 
     /// Returns whether the native window needs to be laid out before showing.
@@ -338,9 +338,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shortcut_only_dismisses_a_visible_quick_panel() {
+    fn shortcut_dismisses_either_visible_panel() {
         let mut layout = Layout { ready: true, pinned: true, ..Default::default() };
-        assert!(!layout.dismiss_on_shortcut(true, false), "main panel opens quick send");
+        assert!(layout.dismiss_on_shortcut(true, false), "visible main panel hides");
         assert!(!layout.dismiss_on_shortcut(false, false), "tray opens quick send");
         layout.quick = true;
         assert!(layout.dismiss_on_shortcut(true, false), "second press dismisses quick send");

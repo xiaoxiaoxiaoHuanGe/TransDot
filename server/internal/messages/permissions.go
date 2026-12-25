@@ -27,7 +27,8 @@ func visibility(ctx context.Context) string {
 	// IDs are generated UUIDs, but binding through a hex literal also supports test IDs safely.
 	return fmt.Sprintf(`EXISTS (SELECT 1 FROM active_devices viewer WHERE viewer.id=CAST(X'%x' AS TEXT) AND
  (viewer.device_type='android_master' OR (viewer.authorization_mode='trusted' AND viewer.history_allowed=1) OR EXISTS
- (SELECT 1 FROM message_order mo WHERE mo.message_id=m.id AND mo.sequence>viewer.history_boundary)))`, []byte(id))
+ (SELECT 1 FROM message_order mo WHERE mo.message_id=m.id AND (mo.sequence>viewer.history_boundary OR
+ (viewer.authorization_mode='temporary' AND EXISTS (SELECT 1 FROM shared_history sh WHERE sh.device_id=viewer.id AND sh.sequence=mo.sequence))))))`, []byte(id))
 }
 
 var ErrConflict = errors.New("message was modified by another device")
@@ -162,7 +163,8 @@ func (s *Service) CanReadFile(ctx context.Context, id string) bool {
 }
 func (s *Service) CanReadSequence(ctx context.Context, id string, sequence int64) bool {
 	var allowed bool
-	err := s.db.QueryRowContext(ctx, `SELECT device_type='android_master' OR (authorization_mode='trusted' AND history_allowed=1) OR ? > history_boundary FROM active_devices WHERE id=?`, sequence, id).Scan(&allowed)
+	err := s.db.QueryRowContext(ctx, `SELECT device_type='android_master' OR (authorization_mode='trusted' AND history_allowed=1) OR ? > history_boundary OR (authorization_mode='temporary' AND EXISTS
+ (SELECT 1 FROM shared_history WHERE device_id=active_devices.id AND sequence=?)) FROM active_devices WHERE id=?`, sequence, sequence, id).Scan(&allowed)
 	return err == nil && allowed
 }
 func (s *Service) Sequence(ctx context.Context, id string) int64 {

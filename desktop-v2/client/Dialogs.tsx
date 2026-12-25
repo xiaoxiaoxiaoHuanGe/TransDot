@@ -134,7 +134,7 @@ export function RecordDialog({
           </p>
         )}
         <div className="buttons">
-          {inbox.canEdit && item.type === 'text' && (
+          {inbox.canEdit && !item.shared_history && item.type === 'text' && (
             <button className="subtle" onClick={() => edit(item)}>
               <Pencil />
               编辑

@@ -653,6 +653,15 @@ internal fun TimelineHome(
     }
     val selected = remember(selection, state.messages) { selection.ordered(state.messages) }
     val selecting = selected.isNotEmpty()
+    val masterSession = LocalHistorySession.current
+    var shareSelection by remember(masterSession?.deviceId) { mutableStateOf<List<String>?>(null) }
+    if (masterSession != null) shareSelection?.let { ids ->
+        ShareHistoryDialog(masterSession, ids, onClose = { shareSelection = null }) { notice ->
+            shareSelection = null
+            selection = MessageSelection()
+            onShowActionNotice(notice)
+        }
+    }
     var rangeHintShown by rememberSaveable { mutableStateOf(false) }
     fun clearSelection() { selection = MessageSelection() }
     fun selectThrough(id: String) {
@@ -805,6 +814,7 @@ internal fun TimelineHome(
             if (selecting) {
                 SelectionActions(
                     onCopy = { copyMessages(selected) },
+                    onShare = if (masterSession == null) null else ({ shareSelection = selected.map { it.id } }),
                     onDelete = { onRequestDelete(selected) },
                     enabled = !state.isDeleting,
                 )

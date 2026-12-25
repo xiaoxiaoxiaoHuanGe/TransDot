@@ -17,6 +17,7 @@ export type Attachment = {
   download_url?: string
 }
 export type Message = {
+  shared_history?: boolean
   id: string
   type: 'text' | 'file' | 'image'
   source_device_id: string
@@ -58,6 +59,7 @@ export type FeedEvents = {
   snapshot: Page
   'message.created': Message
   'message.updated': Message
+  'message.shared': Message
   'message.deleted': { message_id: string }
   'device.updated': { id: string; display_name: string }
   'history.changed': Access

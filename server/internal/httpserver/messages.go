@@ -89,7 +89,12 @@ func deleteMessage(
 		messageID := strings.TrimSpace(r.PathValue("id"))
 		var sequence int64
 		if access, ok := service.(*messages.Service); ok {
-			if _, err := access.Get(r.Context(), messageID); err != nil {
+			original, err := access.Get(r.Context(), messageID)
+			if err == nil && original.SharedHistory {
+				writeError(w, 403, "SHARED_READ_ONLY", "Shared history is read-only.")
+				return
+			}
+			if err != nil {
 				writeMessageError(w, err, logger)
 				return
 			}

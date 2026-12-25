@@ -182,6 +182,7 @@ func newHandlerComplete(
 	mux.HandleFunc("POST /api/v1/pairing/reject", rejectPairing(authService, pairingService, pairingActionLimiter, logger))
 	if enhanced, ok := messageService.(*messages.Service); ok {
 		mux.HandleFunc("PATCH /api/v1/messages/{id}", editTextMessage(authService, enhanced, hub, logger))
+		mux.HandleFunc("POST /api/v1/history/share", shareHistory(authService, enhanced, hub, logger))
 		mux.HandleFunc("GET /api/v1/history", historyAccess(authService, enhanced, hub, logger))
 		mux.HandleFunc("POST /api/v1/history/request", historyAccess(authService, enhanced, hub, logger))
 		mux.HandleFunc("GET /api/v1/history/browsers", historyDecisions(authService, enhanced, hub, logger))

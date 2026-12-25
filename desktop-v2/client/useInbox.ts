@@ -133,9 +133,16 @@ export function useInbox(
           } else setMessages((prev) => merge(prev, data.messages))
           break
         case 'message.created':
-        case 'message.updated':
+        case 'message.shared':
           upsert(data)
           break
+        case 'message.updated': {
+          const replace = (item: Message) => item.id === data.id
+            ? { ...data, shared_history: item.shared_history } : item
+          setMessages(prev => prev.map(replace))
+          setResults(prev => prev?.map(replace) ?? null)
+          break
+        }
         case 'message.deleted':
           remove(new Set([data.message_id]))
           break

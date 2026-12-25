@@ -164,7 +164,7 @@ export function RecordRow({
     <article
       className={'record' + (selected ? ' selected' : '')}
       onContextMenu={(e) => {
-        if (!selecting && !compact) {
+        if (!selecting) {
           e.preventDefault()
           setPopup({ x: e.clientX, y: e.clientY })
         }
@@ -220,9 +220,13 @@ export function RecordRow({
             icon={copying ? LoaderCircle : copied ? Check : Copy}
             onClick={() => void copy()}
           />
-          {!compact && (
+          {(!compact || popup) && (
             <Flyout label="更多记录操作" openAt={popup} close={() => setPopup(undefined)}>
-              {editable && item.type === 'text' && (
+              <button disabled={copying || (item.type === 'image' && !download)} onClick={() => void copy()}>
+                <Copy />
+                {label}
+              </button>
+              {!compact && !item.shared_history && editable && item.type === 'text' && (
                 <button onClick={onEdit}>
                   <Pencil />
                   编辑文字
@@ -232,10 +236,10 @@ export function RecordRow({
                 <FileText />
                 {detail}
               </button>
-              <button className="danger" onClick={onDelete}>
+              {!compact && !item.shared_history && <button className="danger" onClick={onDelete}>
                 <Trash2 />
                 删除
-              </button>
+              </button>}
             </Flyout>
           )}
         </div>
