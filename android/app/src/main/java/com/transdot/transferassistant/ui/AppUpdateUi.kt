@@ -5,7 +5,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -20,7 +19,7 @@ import com.transdot.transferassistant.data.AppUpdateModel
 internal val LocalAppUpdate = staticCompositionLocalOf<AppUpdateModel?> { null }
 
 @Composable
-internal fun AppUpdateProvider(showEntry: Boolean, content: @Composable () -> Unit) {
+internal fun AppUpdateProvider(content: @Composable () -> Unit) {
     val model: AppUpdateModel = viewModel()
     val state by model.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -32,12 +31,7 @@ internal fun AppUpdateProvider(showEntry: Boolean, content: @Composable () -> Un
     }
     LaunchedEffect(model) { if (!BuildConfig.DEBUG) model.check() }
     LaunchedEffect(state.ready) { if (state.ready && state.visible) model.install(context, model.transferBusy) }
-    CompositionLocalProvider(LocalAppUpdate provides model) {
-        Box(Modifier.fillMaxSize()) {
-            content()
-            if (showEntry) TextButton(onClick = { model.check(manual = true) }, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { Text("检查 APP 更新 · ${BuildConfig.VERSION_NAME}") }
-        }
-    }
+    CompositionLocalProvider(LocalAppUpdate provides model, content = content)
     if (state.visible) AlertDialog(
         onDismissRequest = model::dismiss,
         title = { Text(state.update?.let { "发现新版本 ${it.versionName}" } ?: "APP 在线更新") },
@@ -63,7 +57,7 @@ internal fun AppUpdateProvider(showEntry: Boolean, content: @Composable () -> Un
 }
 
 @Composable
-internal fun AppUpdateEntry() {
+internal fun AppUpdateEntry(modifier: Modifier = Modifier) {
     val model = LocalAppUpdate.current ?: return
-    TextButton(onClick = { model.check(manual = true) }) { Text("检查 APP 更新 · ${BuildConfig.VERSION_NAME}") }
+    TextButton(onClick = { model.check(manual = true) }, modifier = modifier) { Text("检查 APP 更新 · ${BuildConfig.VERSION_NAME}") }
 }

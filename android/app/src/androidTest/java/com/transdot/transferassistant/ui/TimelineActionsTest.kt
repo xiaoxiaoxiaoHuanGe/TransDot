@@ -96,7 +96,13 @@ class TimelineActionsTest {
 
     private fun hold(text: String) = rule.onNodeWithText(text).performTouchInput { longClick() }
     private fun tap(text: String) = rule.onNodeWithText(text).performTouchInput { click() }
-    private fun count(n: Int) = rule.onNodeWithText("已选 $n 条").assertIsDisplayed()
+    private fun count(n: Int) {
+        val label = rule.onNodeWithText("已选 $n 条")
+        // On API 23 the IME can still be panning the window after Compose is
+        // idle. Wait for the actual counter to be visible before the next tap.
+        rule.waitUntil(timeoutMillis = 3_000) { label.isDisplayed() }
+        label.assertIsDisplayed()
+    }
 
     @Test
     fun failedUploadOffersRetryAndLocalRemovalWithoutProgressOrMessageDeletion() {

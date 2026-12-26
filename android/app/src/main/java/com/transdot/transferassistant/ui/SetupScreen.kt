@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -20,6 +20,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Icon
+import androidx.compose.ui.res.painterResource
+import com.transdot.transferassistant.R
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -73,13 +78,13 @@ fun SetupScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .imePadding(),
+                .consumeWindowInsets(innerPadding),
             contentAlignment = Alignment.Center,
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .widthIn(max = 520.dp)
+                    .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = AppSpacing.extraLarge, vertical = AppSpacing.huge),
                 verticalArrangement = Arrangement.spacedBy(AppSpacing.extraLarge),
@@ -87,12 +92,12 @@ fun SetupScreen(
                 AppBrandMark()
                 Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.small)) {
                     Text(
-                        text = "连接你的私人空间",
+                        text = "连接服务器",
                         modifier = Modifier.semantics { heading() },
                         style = MaterialTheme.typography.headlineLarge,
                     )
                     Text(
-                        text = "输入服务器地址和部署时生成的初始化密钥。这台手机随后会成为唯一 Android 主设备。",
+                        text = "扫描网页上的绑定码。这台手机将成为管理设备授权的主手机。",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -107,6 +112,7 @@ fun SetupScreen(
                     onClaim = onClaim,
                     onScan = { scanning = true },
                 )
+                if (!scanning) AppUpdateEntry(Modifier.align(Alignment.CenterHorizontally))
             }
         }
     }
@@ -151,15 +157,19 @@ private fun SetupForm(
             modifier = Modifier.padding(AppSpacing.extraLarge),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.large),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.tiny)) {
-                Text(text = "服务器与密钥", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    text = "正式部署请使用 HTTPS 域名。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            if (!state.needsSecureStorageRetry) {
+                Button(
+                    onClick = onScan,
+                    enabled = !state.isSubmitting,
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Icon(painterResource(R.drawable.ic_qr_code), null, Modifier.size(21.dp))
+                    Spacer(Modifier.width(AppSpacing.small))
+                    Text("扫码连接服务器")
+                }
             }
-
+            Text("手动连接", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(
                 value = state.serverAddress,
                 onValueChange = onServerAddressChange,
@@ -168,7 +178,7 @@ private fun SetupForm(
                 singleLine = true,
                 label = { Text("服务器地址") },
                 placeholder = { Text("https://transfer.example.com") },
-                supportingText = { Text("将自动检查地址和服务状态") },
+                supportingText = { Text(if (allowCleartext) "仅调试版支持局域网 HTTP" else "请使用 HTTPS 地址") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 shape = MaterialTheme.shapes.medium,
             )
@@ -180,7 +190,7 @@ private fun SetupForm(
                 enabled = !state.isSubmitting && !state.needsSecureStorageRetry,
                 singleLine = true,
                 label = { Text("初始化密钥") },
-                supportingText = { Text("成功后将使用 Android Keystore 加密保存") },
+                supportingText = { Text("使用部署时设置的初始化密钥") },
                 visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     TextButton(onClick = { showToken = !showToken }) {
@@ -191,14 +201,6 @@ private fun SetupForm(
                 shape = MaterialTheme.shapes.medium,
             )
 
-            if (allowCleartext) {
-                AppStatusPanel(
-                    tone = StatusTone.Info,
-                    title = "调试连接",
-                    message = "调试包允许局域网 HTTP；正式版本仍强制 HTTPS。",
-                )
-            }
-
             AnimatedVisibility(visible = state.errorMessage != null) {
                 AppStatusPanel(
                     tone = StatusTone.Error,
@@ -207,7 +209,7 @@ private fun SetupForm(
                 )
             }
 
-            Button(
+            OutlinedButton(
                 onClick = onClaim,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -218,15 +220,12 @@ private fun SetupForm(
                 if (state.isSubmitting) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(24.dp),
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        color = MaterialTheme.colorScheme.primary,
                         strokeWidth = 2.dp,
                     )
                 } else {
                     Text(if (state.needsSecureStorageRetry) "重试安全保存" else "连接并初始化")
                 }
-            }
-            OutlinedButton(onClick = onScan, modifier = Modifier.fillMaxWidth(), enabled = !state.isSubmitting) {
-                Text("扫码连接服务器")
             }
         }
     }

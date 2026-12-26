@@ -134,6 +134,15 @@ func (s *Service) CreateText(ctx context.Context, sourceDeviceID, content string
 	}, nil
 }
 
+// The column order is shared by timeline, context, search and single-message
+// reads. Keep it next to the common scanner instead of maintaining five lists.
+func messageSelect(ctx context.Context) string {
+	return `SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
+		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
+		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
+		       f.expires_at, f.expired_reason, f.thumbnail_key, ` + sharedColumn(ctx)
+}
+
 func (s *Service) List(ctx context.Context, before string, limit int) (Page, error) {
 	if limit <= 0 {
 		limit = DefaultLimit
@@ -142,11 +151,7 @@ func (s *Service) List(ctx context.Context, before string, limit int) (Page, err
 		limit = MaximumLimit
 	}
 
-	query := `
-		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
-		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
-		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
-		       f.expires_at, f.expired_reason, f.thumbnail_key, ` + sharedColumn(ctx) + `
+	query := messageSelect(ctx) + `
 		FROM messages m
 		JOIN devices d ON d.id = m.source_device_id
 		LEFT JOIN files f ON f.message_id = m.id
@@ -157,8 +162,9 @@ func (s *Service) List(ctx context.Context, before string, limit int) (Page, err
 		if err != nil {
 			return Page{}, err
 		}
-		query += ` AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))`
-		arguments = append(arguments, cursor.CreatedAt, cursor.CreatedAt, cursor.ID)
+		// Seek directly into messages_timeline even when many timestamps coincide.
+		query += ` AND (m.created_at, m.id) < (?, ?)`
+		arguments = append(arguments, cursor.CreatedAt, cursor.ID)
 	}
 	query += ` ORDER BY m.created_at DESC, m.id DESC LIMIT ?`
 	arguments = append(arguments, limit+1)
@@ -169,7 +175,7 @@ func (s *Service) List(ctx context.Context, before string, limit int) (Page, err
 	}
 	defer rows.Close()
 
-	messages, err := scanMessages(rows)
+	messages, err := scanMessages(rows, limit+1)
 	if err != nil {
 		return Page{}, err
 	}
@@ -219,15 +225,11 @@ func (s *Service) Delete(ctx context.Context, messageID string) error {
 }
 
 func (s *Service) Search(ctx context.Context, queryText string) ([]Message, error) {
-	hits, args, err := searchHits(queryText)
+	hits, args, err := searchHits(ctx, queryText)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
-		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
-		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
-		       f.expires_at, f.expired_reason, f.thumbnail_key, `+sharedColumn(ctx)+`
+	rows, err := s.db.QueryContext(ctx, messageSelect(ctx)+`
 		FROM (`+hits+`) AS hits
 		JOIN messages m ON m.id = hits.message_id
 		JOIN devices d ON d.id = m.source_device_id
@@ -240,7 +242,7 @@ func (s *Service) Search(ctx context.Context, queryText string) ([]Message, erro
 		return nil, fmt.Errorf("search messages: %w", err)
 	}
 	defer rows.Close()
-	return scanMessages(rows)
+	return scanMessages(rows, MaximumLimit)
 }
 
 func (s *Service) Context(ctx context.Context, messageID string) (Context, error) {
@@ -249,41 +251,33 @@ func (s *Service) Context(ctx context.Context, messageID string) (Context, error
 		return Context{}, err
 	}
 
-	beforeRows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
-		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
-		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
-		       f.expires_at, f.expired_reason, f.thumbnail_key, `+sharedColumn(ctx)+`
+	beforeRows, err := s.db.QueryContext(ctx, messageSelect(ctx)+`
 		FROM messages m JOIN devices d ON d.id = m.source_device_id
 		LEFT JOIN files f ON f.message_id = m.id
 		WHERE m.deleted_at IS NULL AND `+visibility(ctx)+`
-		  AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))
+		  AND (m.created_at, m.id) < (?, ?)
 		ORDER BY m.created_at DESC, m.id DESC LIMIT 20
-	`, formatTime(target.CreatedAt), formatTime(target.CreatedAt), target.ID)
+	`, formatTime(target.CreatedAt), target.ID)
 	if err != nil {
 		return Context{}, fmt.Errorf("query messages before context: %w", err)
 	}
-	before, scanErr := scanMessages(beforeRows)
+	before, scanErr := scanMessages(beforeRows, 20)
 	beforeRows.Close()
 	if scanErr != nil {
 		return Context{}, scanErr
 	}
 
-	afterRows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
-		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
-		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
-		       f.expires_at, f.expired_reason, f.thumbnail_key, `+sharedColumn(ctx)+`
+	afterRows, err := s.db.QueryContext(ctx, messageSelect(ctx)+`
 		FROM messages m JOIN devices d ON d.id = m.source_device_id
 		LEFT JOIN files f ON f.message_id = m.id
 		WHERE m.deleted_at IS NULL AND `+visibility(ctx)+`
-		  AND (m.created_at > ? OR (m.created_at = ? AND m.id > ?))
+		  AND (m.created_at, m.id) > (?, ?)
 		ORDER BY m.created_at ASC, m.id ASC LIMIT 20
-	`, formatTime(target.CreatedAt), formatTime(target.CreatedAt), target.ID)
+	`, formatTime(target.CreatedAt), target.ID)
 	if err != nil {
 		return Context{}, fmt.Errorf("query messages after context: %w", err)
 	}
-	after, scanErr := scanMessages(afterRows)
+	after, scanErr := scanMessages(afterRows, 20)
 	afterRows.Close()
 	if scanErr != nil {
 		return Context{}, scanErr
@@ -295,11 +289,7 @@ func (s *Service) Context(ctx context.Context, messageID string) (Context, error
 }
 
 func (s *Service) messageByID(ctx context.Context, messageID string) (Message, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT m.id, m.type, m.batch_id, m.source_device_id, d.device_type, d.display_name, d.authorization_mode,
-		       m.text_content, m.created_at, m.metadata_expires_at, m.revision, m.edited_at,
-		       f.id, f.original_filename, f.mime_type, f.size_bytes, f.status,
-		       f.expires_at, f.expired_reason, f.thumbnail_key, `+sharedColumn(ctx)+`
+	row := s.db.QueryRowContext(ctx, messageSelect(ctx)+`
 		FROM messages m JOIN devices d ON d.id = m.source_device_id
 		LEFT JOIN files f ON f.message_id = m.id
 		WHERE m.id = ? AND m.deleted_at IS NULL AND `+visibility(ctx)+`
@@ -381,9 +371,12 @@ func scanMessage(scan func(...any) error) (Message, error) {
 	return message, nil
 }
 
-func scanMessages(rows *sql.Rows) ([]Message, error) {
+func scanMessages(rows *sql.Rows, limit int) ([]Message, error) {
 	messages := make([]Message, 0)
 	for rows.Next() {
+		if len(messages) == 0 {
+			messages = make([]Message, 0, limit)
+		}
 		message, err := scanMessage(rows.Scan)
 		if err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
@@ -426,13 +419,17 @@ func decodeCursor(value string) (cursorPayload, error) {
 	if err := json.Unmarshal(raw, &cursor); err != nil || cursor.ID == "" {
 		return cursorPayload{}, ErrInvalidCursor
 	}
-	if _, err := time.Parse(time.RFC3339Nano, cursor.CreatedAt); err != nil {
+	stamp, err := time.Parse(time.RFC3339Nano, cursor.CreatedAt)
+	if err != nil {
 		return cursorPayload{}, ErrInvalidCursor
 	}
+	// SQLite compares the indexed timestamps as text. Use the writer's UTC
+	// precision for all accepted spellings of the same instant.
+	cursor.CreatedAt = formatTime(stamp)
 	return cursor, nil
 }
 
-func searchHits(value string) (string, []any, error) {
+func searchHits(ctx context.Context, value string) (string, []any, error) {
 	value = strings.TrimSpace(value)
 	if value == "" || len([]byte(value)) > 1024 || !utf8.ValidString(value) {
 		return "", nil, ErrInvalidSearch
@@ -459,18 +456,49 @@ func searchHits(value string) (string, []any, error) {
 	if len(fragments) == 0 {
 		return prefixHits, args, nil
 	}
-	// unicode61 groups adjacent Han characters into a single token. Keep
-	// non-Han terms on the index and scan only for the Han fragments.
+	// Mixed queries already have an FTS constraint. For pure Han terms,
+	// unicode61 cannot index embedded matches; walk the time index newest
+	// first and stop as soon as the visible page is full. The prefix branch
+	// is still ranked by BM25. Its negative scores outrank substring hits.
+	var extra string
 	if len(nonHan) > 0 {
 		conditions = append(conditions, "message_search_fts MATCH ?")
 		fragments = append(fragments, strings.Join(nonHan, " AND "))
+		extra = "SELECT message_id, 0 FROM message_search_fts WHERE " + strings.Join(conditions, " AND ")
+	} else {
+		for i := range conditions {
+			conditions[i] = `(instr(m.text_content, ?) > 0 OR
+				(m.type != 'text' AND EXISTS (SELECT 1 FROM files f WHERE f.message_id=m.id
+				AND instr(f.original_filename, ?) > 0)))`
+		}
+		// Index lookups are ideal for recent hits, but expensive for a full
+		// miss. Bound that walk to the newest 10k timestamps, then let SQLite
+		// scan contiguous table pages if it still needs older hits. Both
+		// branches apply visibility before LIMIT. The outer GROUP BY removes
+		// overlaps with recent IDs and FTS prefix hits.
+		where := strings.Join(conditions, " AND ") + " AND " + visibility(ctx)
+		fragments = append(fragments, fragments...)
+		extra = `SELECT message_id, 0 FROM (
+			WITH boundary AS (
+				SELECT created_at FROM messages WHERE deleted_at IS NULL
+				ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET 9999
+			), recent AS MATERIALIZED (
+				SELECT m.id AS message_id FROM messages m
+				WHERE m.deleted_at IS NULL AND ` + where + `
+					AND m.created_at >= COALESCE((SELECT created_at FROM boundary), '')
+				ORDER BY m.created_at DESC, m.id DESC LIMIT 50
+			), fallback AS (
+				SELECT m.id AS message_id FROM messages m NOT INDEXED
+				WHERE m.deleted_at IS NULL AND ` + where + `
+				ORDER BY m.created_at DESC, m.id DESC
+				LIMIT (CASE WHEN EXISTS (SELECT 1 FROM boundary)
+					AND (SELECT count(*) FROM recent) < 50 THEN 50 ELSE 0 END)
+			)
+			SELECT message_id FROM recent UNION ALL SELECT message_id FROM fallback
+		)`
 	}
-	// FTS5 BM25 scores are negative. Preserve their order, then show extra
-	// substring hits by recency, counting each message only once.
 	return `SELECT message_id, min(score) AS score FROM (
-		` + prefixHits + `
-		UNION ALL
-		SELECT message_id, 0 FROM message_search_fts WHERE ` + strings.Join(conditions, " AND ") + `
+		` + prefixHits + " UNION ALL " + extra + `
 	) GROUP BY message_id`, append(args, fragments...), nil
 }
 

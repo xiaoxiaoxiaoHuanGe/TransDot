@@ -3,7 +3,7 @@ import { ApiError, filePath, messageText, type Message } from './api'
 const MiB = 1024 * 1024
 const limit = 12 * MiB
 const ttl = 90_000
-type Entry = { bytes: Promise<Uint8Array>; png?: Promise<Blob>; size: number; until: number; id: string }
+type Entry = { controller: AbortController; bytes: Promise<Uint8Array<ArrayBuffer>>; png?: Promise<Blob>; size: number; until: number; id: string }
 type Invoke = (name: string, args: Uint8Array | { text: string }) => Promise<unknown>
 
 function focusedWriter() {
@@ -11,8 +11,8 @@ function focusedWriter() {
     typeof createImageBitmap === 'function' && typeof navigator.clipboard?.write === 'function' && document.hasFocus()
 }
 
-async function encodePng(bytes: Uint8Array) {
-  const bitmap = await createImageBitmap(new Blob([bytes.slice()]))
+async function encodePng(bytes: Uint8Array<ArrayBuffer>) {
+  const bitmap = await createImageBitmap(new Blob([bytes]))
   try {
     const {width, height} = bitmap
     if (!width || !height || width * height > 12_000_000) throw Error('图片像素尺寸超限')
@@ -24,7 +24,7 @@ async function encodePng(bytes: Uint8Array) {
   } finally { bitmap.close() }
 }
 
-function preparedPng(entry: Entry, bytes: Uint8Array) {
+function preparedPng(entry: Entry, bytes: Uint8Array<ArrayBuffer>) {
   if (entry.png) return entry.png
   const pending = encodePng(bytes)
   entry.png = pending
@@ -46,26 +46,30 @@ async function readImage(url: string, signal: AbortSignal) {
 export class PanelClipboard {
   private entries = new Map<string, Entry>()
   private revision = 0
-  private lifetime = new AbortController()
   private timer?: ReturnType<typeof setTimeout>
   constructor(private invoke: Invoke = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args)) {}
 
   clear() {
     this.revision++
-    this.lifetime.abort()
-    this.lifetime = new AbortController()
+    for (const entry of this.entries.values()) entry.controller.abort()
     clearTimeout(this.timer)
     this.entries.clear()
   }
 
+  private discard(url: string) {
+    this.entries.get(url)?.controller.abort()
+    this.entries.delete(url)
+  }
+
   forget(id: string) {
-    for (const [url, entry] of this.entries) if (entry.id === id) this.entries.delete(url)
+    for (const [url, entry] of this.entries) if (entry.id === id) this.discard(url)
+    this.prune()
   }
 
   private prune() {
     clearTimeout(this.timer)
     const now = Date.now()
-    for (const [url, entry] of this.entries) if (entry.until <= now) this.entries.delete(url)
+    for (const [url, entry] of this.entries) if (entry.until <= now) this.discard(url)
     if (this.entries.size) {
       const next = Math.min(...Array.from(this.entries.values(), entry => entry.until))
       this.timer = setTimeout(() => this.prune(), Math.max(1, next - now))
@@ -82,7 +86,9 @@ export class PanelClipboard {
     this.prune()
     const hit = this.entries.get(url)
     if (hit && hit.id === item.id) return hit
-    const entry: Entry = { bytes: readImage(url, this.lifetime.signal), size: file.size_bytes,
+    if (hit) this.discard(url)
+    const controller = new AbortController()
+    const entry: Entry = { controller, bytes: readImage(url, controller.signal), size: file.size_bytes,
       until: Math.min(expires, Date.now() + ttl), id: item.id }
     this.entries.set(url, entry)
     const discard = () => { if (this.entries.get(url) === entry) this.entries.delete(url) }
@@ -91,7 +97,7 @@ export class PanelClipboard {
       let count = 0
       for (const [key, value] of [...this.entries].reverse()) {
         total += value.size
-        if (total > limit || ++count > 2) this.entries.delete(key)
+        if (total > limit || ++count > 2) this.discard(key)
       }
     }
     trim()
@@ -118,7 +124,7 @@ export class PanelClipboard {
   async copy(item: Message | string) {
     const revision = ++this.revision
     const image = typeof item !== 'string' && item.type === 'image' ? this.image(item) : undefined
-    let bytes: Uint8Array | undefined
+    let bytes: Uint8Array<ArrayBuffer> | undefined
     try {
       if (image) bytes = await image.bytes
     } catch (error) {

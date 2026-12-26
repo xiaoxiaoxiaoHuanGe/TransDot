@@ -81,17 +81,30 @@ func (h *Hub) ConnectionCount(deviceID string) int {
 	return len(h.clients[deviceID])
 }
 
+// A dropped event must trigger the same REST reconciliation as a broken
+// connection. Signal only the lagging subscriber and never block publishers.
+func (s *Subscription) requestReconnect() {
+	select {
+	case s.shutdown <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Subscription) deliver(event Event) {
+	select {
+	case s.events <- event:
+	default:
+		s.requestReconnect()
+	}
+}
+
 func (h *Hub) Publish(eventType string, data any) {
 	event := newEvent(eventType, data)
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	for _, deviceClients := range h.clients {
 		for client := range deviceClients {
-			select {
-			case client.events <- event:
-			default:
-				// REST is the source of truth. A slow client reconciles after reconnect.
-			}
+			client.deliver(event)
 		}
 	}
 }
@@ -110,10 +123,7 @@ func (h *Hub) PublishToConnection(deviceID, connectionID, eventType string, data
 			continue
 		}
 		matched = true
-		select {
-		case client.events <- event:
-		default:
-		}
+		client.deliver(event)
 	}
 	return matched
 }
@@ -146,10 +156,7 @@ func (h *Hub) Close() {
 	h.closed = true
 	for _, deviceClients := range h.clients {
 		for client := range deviceClients {
-			select {
-			case client.shutdown <- struct{}{}:
-			default:
-			}
+			client.requestReconnect()
 		}
 	}
 	h.clients = make(map[string]map[*Subscription]struct{})

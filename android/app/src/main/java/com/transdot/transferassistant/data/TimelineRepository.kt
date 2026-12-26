@@ -464,16 +464,18 @@ class NetworkTimelineRepository(
         override fun writeTo(sink: BufferedSink) {
             val input = requireNotNull(resolver.openInputStream(source.uri)) { "无法读取所选文件。" }
             input.use {
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                val buffer = ByteArray(64 * 1024)
+                val reporter = TransferProgress(source.size, progress)
                 var written = 0L
                 while (true) {
                     val count = it.read(buffer)
                     if (count < 0) break
                     sink.write(buffer, 0, count)
                     written += count
-                    progress(written)
+                    reporter.report(written)
                 }
                 if (written != source.size) throw IOException("selected file size changed")
+                reporter.report(written, finished = true)
             }
         }
     }

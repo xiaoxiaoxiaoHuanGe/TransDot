@@ -1,6 +1,6 @@
 {
   "name": "transdot-desktop-tauri",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "private": true,
   "description": "TransDot Windows clipboard history and quick send",
   "scripts": {

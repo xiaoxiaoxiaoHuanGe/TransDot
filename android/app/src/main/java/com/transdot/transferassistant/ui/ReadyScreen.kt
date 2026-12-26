@@ -28,8 +28,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.transdot.transferassistant.R
 import com.transdot.transferassistant.ui.components.AppInfoRow
-import com.transdot.transferassistant.ui.components.AppStatusPanel
-import com.transdot.transferassistant.ui.components.StatusTone
 import com.transdot.transferassistant.ui.theme.AppSpacing
 
 @Composable
@@ -70,13 +68,13 @@ fun ReadyScreen(serverAddress: String, deviceId: String, onPairWindows: () -> Un
                     verticalArrangement = Arrangement.spacedBy(AppSpacing.small),
                 ) {
                     Text(
-                        text = "Android 主设备已就绪",
+                        text = "主手机已连接",
                         modifier = Modifier.semantics { heading() },
                         style = MaterialTheme.typography.headlineMedium,
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = "凭据已加密保存在本机。现在可以授权一台 Windows 浏览器。",
+                        text = "凭据已加密保存在本机。现在可以添加电脑和浏览器。",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -94,12 +92,6 @@ fun ReadyScreen(serverAddress: String, deviceId: String, onPairWindows: () -> Un
                         AppInfoRow(label = "设备 ID", value = deviceId)
                     }
                 }
-
-                AppStatusPanel(
-                    tone = StatusTone.Success,
-                    title = "安全保存完成",
-                    message = "Master Token 由 Android Keystore 保护，不会显示在界面中。",
-                )
 
                 Button(
                     onClick = onPairWindows,

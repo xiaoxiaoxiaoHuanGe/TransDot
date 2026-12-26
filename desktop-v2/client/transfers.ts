@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { createThumbnail } from '../../web/src/thumbnail'
 import { fileFingerprint, partitionRepeatedFiles } from '../../web/src/transferTools'
 import { api, ApiError, errorText, type Message } from './api'
 import type { Inbox, Alert } from './useInbox'
@@ -33,28 +34,6 @@ function put<T>(url: string, data: Blob, signal: AbortSignal, progress?: (value:
   })
 }
 
-async function thumbnailBlob(blob: Blob) {
-  const image = await createImageBitmap(blob)
-  try {
-    const scale = Math.min(1, 720 / Math.max(image.width, image.height))
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(image.width * scale))
-    canvas.height = Math.max(1, Math.round(image.height * scale))
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('无法处理这张图片。')
-    context.drawImage(image, 0, 0, canvas.width, canvas.height)
-    return new Promise<Blob>((resolve, reject) =>
-      canvas.toBlob(
-        (result) => (result ? resolve(result) : reject(new Error('无法转换图片。'))),
-        'image/jpeg',
-        0.84
-      )
-    )
-  } finally {
-    image.close()
-  }
-}
-
 export function useUploads(inbox: Inbox, alert: Alert, onSent: () => void) {
   const [tasks, setTasks] = useState<Task[]>([])
   const [duplicates, setDuplicates] = useState<{ fresh: File[]; repeated: File[] } | null>(null)
@@ -71,7 +50,7 @@ export function useUploads(inbox: Inbox, alert: Alert, onSent: () => void) {
     update({ progress: 0, error: undefined })
     try {
       if (ticket.kind === 'image' && ticket.thumbnail_upload_url) {
-        await put(ticket.thumbnail_upload_url, await thumbnailBlob(file), inbox.signal)
+        await put(ticket.thumbnail_upload_url, await createThumbnail(file), inbox.signal)
       }
       const result = await put<Message>(ticket.upload_url, file, inbox.signal, (progress) =>
         update({ progress })

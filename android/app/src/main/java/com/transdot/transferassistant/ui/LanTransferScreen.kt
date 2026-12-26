@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -102,6 +103,15 @@ fun LanTransferScreen(
         LanConnectionStatus.Failed -> "直连中断"
         LanConnectionStatus.Closed -> "连接已关闭"
     }
+    val queue = remember(state.items, state.currentFileId) {
+        state.items.sortedBy { item ->
+            when {
+                item.id == state.currentFileId -> 0
+                item.status == LanTransferStatus.Queued -> 1
+                else -> 2
+            }
+        }
+    }
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = { AppTopBar("局域网快传", subtitle = connectionText, onBack = ::leave) },
@@ -130,7 +140,7 @@ fun LanTransferScreen(
                             localError = if (onSelectComputer(computer.id)) null else "LAN_PEER_OFFLINE"
                         },
                         shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                     ) {
                         Row(Modifier.fillMaxWidth().padding(AppSpacing.medium), verticalAlignment = Alignment.CenterVertically) {
                             ComputerLabel(computer, Modifier.weight(1f))
@@ -140,7 +150,7 @@ fun LanTransferScreen(
                 }
             } else if (state.connection == LanConnectionStatus.Waiting) {
                 item("scan") {
-                    Text("请在同一局域网的电脑上打开快传。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("在同一局域网的电脑上打开快传。", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             item("actions") {
@@ -166,7 +176,7 @@ fun LanTransferScreen(
                     ) {
                         Icon(painterResource(R.drawable.ic_download), contentDescription = null, Modifier.size(20.dp))
                         Spacer(Modifier.width(AppSpacing.small))
-                        Text(if (receiveFolderLabel == null && !systemFolder) folder else "接收到 · $folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (receiveFolderLabel == null && !systemFolder) folder else "保存到 $folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (systemFolder && receiveFolderLabel != null) TextButton(
                         onClick = { onReceiveFolderSelected(null); onClearError() }, enabled = !busy,
@@ -190,7 +200,7 @@ fun LanTransferScreen(
                     val completed = state.items.count { it.status == LanTransferStatus.Completed }
                     Text("已完成 $completed / ${state.items.size}", style = MaterialTheme.typography.labelLarge)
                 }
-                items(state.items.sortedBy { if (it.id == state.currentFileId) 0 else if (it.status == LanTransferStatus.Queued) 1 else 2 }, key = { "file-" + it.id }) { item ->
+                items(queue, key = { "file-" + it.id }, contentType = { "transfer" }) { item ->
                     LanTransferRow(
                         item = item,
                         active = state.currentFileId == item.id,

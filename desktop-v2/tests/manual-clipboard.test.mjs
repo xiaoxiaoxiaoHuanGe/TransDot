@@ -40,6 +40,22 @@ test('preload only two recent small images, evict old ones and block expired or 
   await assert.rejects(panel.copy(img('x',13*1024**2)),/12 MB/)
   assert.equal(requests.mock.callCount(),4)
 })
+test('eviction and removal cancel outstanding preloads',async t=>{
+  const {panel,requests}=fixture(t)
+  const signals=[]
+  requests.mock.mockImplementation((_url,{signal})=>new Promise((_resolve,reject)=>{
+    signals.push(signal)
+    signal.addEventListener('abort',()=>reject(new Error('cancelled')),{once:true})
+  }))
+  panel.warm([img('1'),img('2')])
+  panel.warm([img('3')])
+  assert.deepEqual(signals.map(s=>s.aborted),[true,false,false])
+  panel.forget('2')
+  assert.deepEqual(signals.map(s=>s.aborted),[true,true,false])
+  panel.clear()
+  assert.ok(signals.every(s=>s.aborted))
+})
+
 test('a slow image cannot replace newer text or survive removal or logout',async t=>{
   const {panel,requests,writes}=fixture(t)
   for (const change of ['text','forget','clear']) {

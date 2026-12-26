@@ -274,7 +274,7 @@ private fun ScannerScreen(
 
     PairingScaffold(onBack = onBack, title = "扫描电脑二维码") {
         Text(
-            text = "将电脑网页上的二维码完整放入取景框。扫码包含更完整的安全凭据，建议优先使用。",
+            text = "将电脑上的配对二维码放入取景框。",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -346,7 +346,7 @@ private fun ManualCodeScreen(
 ) {
     PairingScaffold(onBack = onBack, title = "输入 6 位配对码") {
         Text(
-            text = "在电脑配对二维码下方找到 6 位数字。配对码仅在当前会话短时间内有效。",
+            text = "输入电脑二维码下方的 6 位数字，请在倒计时结束前完成。",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

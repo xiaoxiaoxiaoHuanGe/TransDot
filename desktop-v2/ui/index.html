@@ -6,21 +6,22 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src ipc: http://ipc.localhost https://ipc.localhost; img-src 'self' data:">
 <title>TransDot · 桌面设置</title>
 <style>
-:root{font:14px/1.5 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;color-scheme:light dark;--ink:#182338;--dim:#5c6a80;--edge:#dee5ef;--bg:#fff;--soft:#f5f8fc;--accent:#1d63dc;--error:#ae3942}
-:root.dark{color-scheme:dark;--ink:#f1f4fc;--dim:#a8b5ca;--edge:#384255;--bg:#191d25;--soft:#242a36;--accent:#376bd4;--error:#ff96a2}
+:root{font:14px/1.5 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;color-scheme:light dark;--ink:#162032;--dim:#59677c;--edge:#dfe5ed;--bg:#fff;--soft:#f4f6fa;--accent:#1759d6;--error:#ae3942}
+:root.dark{color-scheme:dark;--ink:#f1f4fc;--dim:#a8b5ca;--edge:#384255;--bg:#14181e;--soft:#20252f;--accent:#376bd4;--error:#ff96a2}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);user-select:none}
-main{padding:22px 24px;max-width:580px;margin:auto}
+main{padding:20px clamp(15px,5vw,24px);max-width:580px;margin:auto}
 header,.line,.top{display:flex;align-items:center;justify-content:space-between;gap:10px}
 header{margin-bottom:18px}
-header strong{font-size:19px;font-weight:650}
-h2{font-size:13px;font-weight:600;margin:0}
+header strong{font-size:20px;letter-spacing:-.02em;font-weight:650}
+header small{font-size:13px;font-weight:600}
+h2{font-size:14px;font-weight:600;margin:0}
 small,output{font-size:12px;color:var(--dim)}
 output{display:block;min-height:19px;margin-top:6px}
 output.failure{color:var(--error)}
 input,button{font:inherit;color:inherit}
-input:not([type=checkbox]){border:1px solid var(--edge);background:var(--soft);padding:8px 10px;border-radius:9px;min-width:0;flex:1;height:38px}
-button{border-radius:9px;cursor:pointer;background:var(--accent);color:#fff;padding:0 14px;min-height:38px;font-size:13px;font-weight:600;border:none}
+input:not([type=checkbox]){border:1px solid var(--edge);background:var(--soft);padding:8px 10px;border-radius:11px;min-width:0;flex:1;height:40px}
+button{border-radius:11px;cursor:pointer;background:var(--accent);color:#fff;padding:0 14px;min-height:38px;font-size:13px;font-weight:600;border:none}
 button:hover{filter:brightness(.94)}
 button:disabled{opacity:.6}
 button.secondary{padding:0 8px;background:transparent;color:var(--dim);font-size:12px;min-height:28px}
@@ -29,18 +30,23 @@ input:focus-visible,button:focus-visible{outline:2px solid #5590f1;outline-offse
 .line{margin-top:7px}
 #shortcut{letter-spacing:.025em;cursor:pointer}
 #shortcut:focus{border-color:var(--accent)}
-.group{border-top:1px solid var(--edge);margin-top:13px;padding-top:10px}
+.group{border-top:1px solid var(--edge);margin-top:16px;padding-top:12px}
+.group:last-child{padding:6px 14px;border:0;background:var(--soft);border-radius:15px}
+.option+.option{border-top:1px solid var(--edge)}
+#preferenceStatus:empty{display:none}
 .option{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:51px;cursor:pointer}
 .option span{display:grid;gap:2px}
 .option input{appearance:none;flex:none;width:38px;height:22px;border-radius:24px;background:var(--dim);margin:0;cursor:pointer}
 .option input::before{display:block;content:"";width:16px;height:16px;margin:3px;background:#fff;border-radius:100%}
 .option input:checked{background:var(--accent)}
 .option input:checked::before{transform:translateX(16px)}
+@media(prefers-reduced-motion:no-preference){.option input{transition:background .14s}.option input::before{transition:transform .14s}}
+@media(max-height:455px){main{padding-block:12px}header{margin-bottom:10px}.group{margin-top:10px;padding-top:6px}}
 </style>
 </head>
 <body>
 <main>
-  <header><strong>TransDot</strong><small>桌面设置</small></header>
+  <header><strong>桌面设置</strong><small>TransDot</small></header>
   <form id="serverForm">
     <h2><label for="server">服务器地址</label></h2>
     <div class="line">
@@ -62,7 +68,7 @@ input:focus-visible,button:focus-visible{outline:2px solid #5590f1;outline-offse
   </section>
   <section class="group">
     <label class="option">
-      <span>自动复制<small>仅来自手机和可信设备的新文字与图片</small></span>
+      <span>自动复制<small>仅复制手机和可信设备发来的新文字与图片</small></span>
       <input type="checkbox" id="copyEnabled" role="switch">
     </label>
     <label class="option">

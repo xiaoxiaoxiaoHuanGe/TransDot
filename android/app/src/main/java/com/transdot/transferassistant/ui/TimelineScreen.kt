@@ -2,6 +2,8 @@ package com.transdot.transferassistant.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -98,13 +100,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -382,7 +382,7 @@ fun TimelineScreen(
     }
 
     TimelineDeleteDialog(state, onCancelDelete, onConfirmDelete)
-    if (state.credentialInvalid) {
+    if (state.credentialInvalid && state.errorMessage != null) {
         AlertDialog(
             onDismissRequest = onClearError,
             title = { Text("凭据已失效") },
@@ -639,15 +639,17 @@ internal fun TimelineHome(
 ) {
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
     val groups = remember(state.messages) { groupMessages(state.messages) }
     var isFollowingLatest by remember { mutableStateOf(true) }
     var programmaticScroll by remember { mutableStateOf(false) }
     var unreadCount by remember { mutableIntStateOf(0) }
     var initialPositioned by remember { mutableStateOf(false) }
-    var previousNewestMessageId by remember { mutableStateOf<String?>(null) }
+    var previousMessages by remember { mutableStateOf<List<TimelineMessage>>(emptyList()) }
     val focus = LocalFocusManager.current
-    val order = remember(state.messages) { state.messages.map { it.id } }
+    val order by remember(state.messages) {
+        lazy(LazyThreadSafetyMode.NONE) { state.messages.map { it.id } }
+    }
     var selection by rememberSaveable(ownDeviceId, stateSaver = MessageSelectionSaver) {
         mutableStateOf(MessageSelection())
     }
@@ -682,17 +684,19 @@ internal fun TimelineHome(
     BackHandler(enabled = selecting || state.editing != null) {
         if (selecting) clearSelection() else onCancelEdit()
     }
-    LaunchedEffect(order, state.isInitialLoading) {
-        if (!state.isInitialLoading) selection = selection.retain(order)
+    LaunchedEffect(state.messages, state.isInitialLoading) {
+        if (selection.ids.isNotEmpty() && !state.isInitialLoading) selection = selection.retain(order)
     }
-    var knownMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var wasUploading by remember { mutableStateOf(false) }
     var wasDeleting by remember { mutableStateOf(false) }
 
     fun copyMessages(messages: List<TimelineMessage>) {
         val value = clipboardText(messages)
         if (value.isEmpty()) return
-        runCatching { clipboardManager.setText(AnnotatedString(value)) }
+        runCatching {
+            val clipboard = requireNotNull(context.getSystemService(ClipboardManager::class.java))
+            clipboard.setPrimaryClip(ClipData.newPlainText("TransDot", value))
+        }
             .onSuccess {
                 val notice = when {
                     messages.all { it.type != "text" } -> if (messages.size == 1) "已复制文件名" else "已复制 ${messages.size} 个文件名"
@@ -752,25 +756,25 @@ internal fun TimelineHome(
     LaunchedEffect(state.isInitialLoading, state.messages, state.highlightedMessageId) {
         if (state.isInitialLoading) return@LaunchedEffect
         val newest = state.messages.lastOrNull()
-        val currentIds = state.messages.mapTo(mutableSetOf()) { it.id }
-        val addedMessages = state.messages.filterNot { it.id in knownMessageIds }
-        knownMessageIds = currentIds
-
+        val previous = previousMessages
+        previousMessages = state.messages
         if (!initialPositioned) {
             initialPositioned = true
-            previousNewestMessageId = newest?.id
             if (newest != null) scrollToBottom(animated = false)
             return@LaunchedEffect
         }
-        if (state.highlightedMessageId != null) {
-            previousNewestMessageId = newest?.id
-            return@LaunchedEffect
-        }
-        if (newest == null || newest.id == previousNewestMessageId || addedMessages.isEmpty()) return@LaunchedEffect
+        val previousID = previous.lastOrNull()?.id
+        if (state.highlightedMessageId != null || newest == null || newest.id == previousID) return@LaunchedEffect
 
-        val previousIndex = previousNewestMessageId?.let { id -> state.messages.indexOfFirst { it.id == id } } ?: -1
-        val newTail = if (previousIndex >= 0) state.messages.drop(previousIndex + 1) else addedMessages
-        previousNewestMessageId = newest.id
+        // An append usually finds the previous tail on the second comparison.
+        // Only build a set if reconnecting or deleting removed that anchor.
+        val previousIndex = state.messages.indexOfLast { it.id == previousID }
+        val newTail = if (previousIndex >= 0) {
+            state.messages.subList(previousIndex + 1, state.messages.size)
+        } else {
+            val oldIDs = previous.mapTo(mutableSetOf()) { it.id }
+            state.messages.filterNot { it.id in oldIDs }
+        }
         if (newTail.isEmpty()) return@LaunchedEffect
 
         val hasOwnMessage = newTail.any { it.sourceDeviceId == ownDeviceId }
@@ -834,7 +838,7 @@ internal fun TimelineHome(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = AppSpacing.medium, vertical = AppSpacing.large),
-                    verticalArrangement = Arrangement.spacedBy(AppSpacing.large),
+                    verticalArrangement = Arrangement.spacedBy(AppSpacing.medium),
                 ) {
                     if (state.nextBefore != null) {
                         item("older") {
@@ -961,7 +965,7 @@ internal fun TimelineTopBar(
             isConnecting = connection == TimelineConnectionState.Connecting,
         ),
     )
-    AppTopBar(title = "传输助手", subtitleLines = statusLines) {
+    AppTopBar(title = "TransDot", subtitleLines = statusLines) {
         TextButton(onClick = onOpenLanTransfer, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
             Icon(
                 painter = painterResource(R.drawable.ic_send),
@@ -990,15 +994,22 @@ internal fun TimelineTopBar(
 }
 
 internal fun groupMessages(messages: List<TimelineMessage>): List<MessageGroup> {
-    val result = mutableListOf<MessageGroup>()
-    messages.forEach { message ->
-        val last = result.lastOrNull()
-        val first = last?.messages?.firstOrNull()
-        if (message.type == "image" && message.batchId != null && first?.type == "image" &&
-            first.batchId == message.batchId && first.sourceDeviceId == message.sourceDeviceId
-        ) {
-            result[result.lastIndex] = last.copy(messages = last.messages + message)
-        } else result += MessageGroup(message.id, listOf(message))
+    val result = ArrayList<MessageGroup>(messages.size)
+    var first = 0
+    while (first < messages.size) {
+        val item = messages[first]
+        var end = first + 1
+        if (item.type == "image" && item.batchId != null) {
+            while (end < messages.size) {
+                val next = messages[end]
+                if (next.type != "image" || next.batchId != item.batchId ||
+                    next.sourceDeviceId != item.sourceDeviceId) break
+                end++
+            }
+        }
+        val group = if (end == first + 1) listOf(item) else messages.subList(first, end).toList()
+        result.add(MessageGroup(item.id, group))
+        first = end
     }
     return result
 }

@@ -33,6 +33,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -280,13 +281,19 @@ internal fun SettingsSheetContent(
             Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(AppSpacing.extraLarge),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.medium),
         ) {
-            Text("设置", style = MaterialTheme.typography.headlineSmall)
+            Text("设置", style = MaterialTheme.typography.headlineMedium)
             Text("外观", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             ThemeModeSwitch(mode, onChange)
             AppUpdateEntry()
             HorizontalDivider()
             Text("文件保存", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            Text(folderLabel?.let { "默认保存位置：$it" } ?: "未设置默认保存位置，每次下载时询问。")
+            Text(
+                folderLabel ?: "每次下载时询问保存位置",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.small)) {
                 OutlinedButton(onClick = onChooseDefaultFolder) { Text(if (folderLabel == null) "选择文件夹" else "更改文件夹") }
                 if (folderLabel != null) TextButton(onClick = onClearDefaultFolder) { Text("清除") }
@@ -294,17 +301,16 @@ internal fun SettingsSheetContent(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("传输结果通知", style = MaterialTheme.typography.titleSmall)
-                    Text("上传或下载完成、失败时通知", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    Text("上传、下载成功或失败时通知", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = appSettings.notificationsEnabled, onCheckedChange = onNotificationsChanged)
             }
             HorizontalDivider()
             if (browserDevicesSupported) {
-                Text("设备", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 Surface(
                     onClick = onOpenBrowserDevices,
                     shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().padding(AppSpacing.medium),
@@ -372,7 +378,6 @@ internal fun SettingsSheetContent(
             } else {
                 OutlinedButton(onClick = { showAddServer = true }, enabled = !transferBusy) { Text("添加服务器") }
             }
-            Text("文件仅在服务器临时保存；原文件最长 24 小时。", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(AppSpacing.small))
     }
     renameTarget?.let { profile ->
@@ -411,8 +416,8 @@ private fun ServerProfileCard(
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth().padding(AppSpacing.medium), verticalArrangement = Arrangement.spacedBy(AppSpacing.small)) {
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = AppSpacing.large, vertical = AppSpacing.medium), verticalArrangement = Arrangement.spacedBy(AppSpacing.small)) {
             Text("${profile.name}${if (profile.id == activeProfileId) " · 当前" else ""}", style = MaterialTheme.typography.titleSmall)
             Text(
                 profile.serverAddress,
@@ -431,7 +436,9 @@ private fun ServerProfileCard(
                     TextButton(enabled = !transferBusy && !serverActionRunning, onClick = onSwitch) { Text("切换") }
                 }
                 TextButton(onClick = onRename) { Text("重命名") }
-                TextButton(enabled = !transferBusy && !serverActionRunning, onClick = onDelete) { Text("删除") }
+                TextButton(enabled = !transferBusy && !serverActionRunning, onClick = onDelete) {
+                    Text("删除", color = if (transferBusy || serverActionRunning) LocalContentColor.current else MaterialTheme.colorScheme.error)
+                }
             }
         }
     }
@@ -511,8 +518,8 @@ internal fun LoadingTimeline() = Box(Modifier.fillMaxSize(), contentAlignment = 
 internal fun EmptyTimeline() {
     AppEmptyState(
         iconRes = R.drawable.ic_send,
-        title = "发送第一条内容",
-        message = "输入文字，或选择照片和文件。",
+        title = "发送第一条消息",
+        message = "文字、照片和文件会同步到已连接的设备。",
         modifier = Modifier.fillMaxSize(),
     )
 }

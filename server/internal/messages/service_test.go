@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"testing"
@@ -11,6 +12,30 @@ import (
 
 	"transdot.local/transfer-assistant/server/internal/database"
 )
+
+func TestCursorUsesTheInstantAndStableIDAtASecondBoundary(t *testing.T) {
+	db := testDatabase(t)
+	service := NewService(db)
+	ctx := WithViewer(context.Background(), "android-1")
+	service.now = func() time.Time { return time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC) }
+	for i := 0; i < 6; i++ {
+		if _, err := service.CreateText(ctx, "android-1", "same time"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := service.List(ctx, "", 6)
+	if err != nil || len(page.Messages) != 6 {
+		t.Fatal(err)
+	}
+	for _, stamp := range []string{"2026-08-12T12:00:00Z", "2026-08-12T20:00:00+08:00"} {
+		cursor := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(
+			`{"created_at":%q,"id":%q}`, stamp, page.Messages[3].ID)))
+		older, err := service.List(ctx, cursor, 6)
+		if err != nil || len(older.Messages) != 3 || older.Messages[2].ID != page.Messages[2].ID {
+			t.Fatalf("cursor %s repeated or lost a row: %d results, %v", stamp, len(older.Messages), err)
+		}
+	}
+}
 
 func TestTextTimelineUsesStableCursor(t *testing.T) {
 	db := testDatabase(t)
@@ -160,6 +185,64 @@ func TestSearchHanFilenameFragments(t *testing.T) {
 		if err != nil || len(got) != 1 || got[0].File == nil || got[0].File.OriginalFilename != "台北出差报销单.pdf" {
 			t.Fatalf("Search(%q) = %+v, %v", query, got, err)
 		}
+	}
+}
+
+func TestVisibleHanResultsAreRankedBeforeTheFiftyRowCutoff(t *testing.T) {
+	db := testDatabase(t)
+	service := NewService(db)
+	setIncrementingClock(service)
+	ctx := context.Background()
+	prefix, err := service.CreateText(ctx, "android-1", "纪要存档")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 80; i++ {
+		if _, err = service.CreateText(ctx, "android-1", fmt.Sprintf("每周例会纪要 %d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO devices(id,device_type,token_hash) VALUES('browser','windows_browser',zeroblob(32))`); err != nil {
+		t.Fatal(err)
+	}
+	newest, err := service.CreateText(ctx, "android-1", "项目纪要")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := service.Search(WithViewer(ctx, "android-1"), "纪要")
+	if err != nil || len(page) != 50 || page[0].ID != prefix.ID || page[1].ID != newest.ID || *page[49].TextContent != "每周例会纪要 32" {
+		t.Fatalf("unexpected order or count: %v (%d)", err, len(page))
+	}
+	visible, err := service.Search(WithViewer(ctx, "browser"), "纪要")
+	if err != nil || len(visible) != 1 || visible[0].ID != newest.ID {
+		t.Fatalf("unexpected visibility: %v (%d)", err, len(visible))
+	}
+}
+
+func TestHanSearchReachesOlderVisibleMatchesWhenRecentResultsAreSparse(t *testing.T) {
+	db := testDatabase(t)
+	service := NewService(db)
+	setIncrementingClock(service)
+	ctx := WithViewer(context.Background(), "android-1")
+	oldest, err := service.CreateText(ctx, "android-1", "项目归档纪要")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<10020)
+		INSERT INTO messages (id, type, source_device_id, text_content, created_at)
+		SELECT printf('filler-%06d', n), 'text', 'android-1', '新消息',
+		       strftime('%Y-%m-%dT%H:%M:%S.000000000Z', 1800000000+n,'unixepoch') FROM ids`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.now = func() time.Time { return time.Unix(1900000000, 0) }
+	recent, err := service.CreateText(ctx, "android-1", "季度归档纪要")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := service.Search(ctx, "归档 纪要")
+	if err != nil || len(got) != 2 || got[0].ID != recent.ID || got[1].ID != oldest.ID {
+		t.Fatalf("old or recent result lost, or repeated: %d, %v", len(got), err)
 	}
 }
 

@@ -1,66 +1,45 @@
 <h1 align="center">TransDot</h1>
 
-<p align="center">在 Android、Windows 和网页之间同步文字、图片和文件，同一局域网内可直接快传。</p>
+<p align="center">自托管的跨设备时间线。在手机、Windows 和网页之间传文字、图片和文件。</p>
 
 <p align="center">
-  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/xiaoxiaoxiaoHuanGe/TransDot?style=flat-square"></a>
+  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.0"><img alt="Android 1.9.0" src="https://img.shields.io/badge/Android-1.9.0-1858D0?style=flat-square"></a>
+  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.0"><img alt="Windows 2.5.0" src="https://img.shields.io/badge/Windows-2.5.0-1858D0?style=flat-square"></a>
   <img alt="Android 6.0+" src="https://img.shields.io/badge/Android-6.0%2B-526273?style=flat-square">
   <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-526273?style=flat-square">
 </p>
 
 <p align="center">
-  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/latest">下载 Android 版</a> ·
-  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.4.1">下载 Windows 版</a> ·
+  <a href="#下载与升级">下载与升级</a> ·
   <a href="#快速开始">快速开始</a> ·
+  <a href="#日常使用">日常使用</a> ·
   <a href="#局域网快传">局域网快传</a> ·
   <a href="docs/USAGE.md">部署与使用</a> ·
   <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/issues">反馈问题</a>
 </p>
 
----
+在手机上发一段文字，可信的 Windows 电脑可以自动复制，切回工作窗口直接粘贴。临时借用电脑时，可以只分享选中的几条记录。消息与附件存放在自己的服务器上，局域网快传的文件在设备间直传。
 
-TransDot 是自托管的**三端文字同步与文件传输工具**。在任一端主动发送文字，其他已连接设备同步显示。手机和网页可点一下复制，Windows 还可自动复制手机和可信网页发送的新文字。
+## 下载与升级
 
-Windows 使用[独立单栏面板](desktop-v2/README.md)管理最近记录。按默认快捷键 `Ctrl + Alt + T` 打开快发窗，输入或粘贴文字后按 `Enter` 发送。快发窗复制后保持打开，发送成功且没有新草稿时自动收起。快发窗和主面板都可用同一快捷键直接收起。快发窗默认可见三条记录，可滚动查看更早的内容，右键可复制或查看全文。未发送的草稿会保留。右键托盘图标，选择「快捷键设置」即可更换按键组合。
+| 平台 | 安装包 | 适用设备 |
+| --- | --- | --- |
+| Android 1.9.0 | [ARM64 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.0/TransDot-v1.9.0-arm64-v8a.apk) · [通用 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.0/TransDot-v1.9.0-universal.apk) | Android 6.0 及以上。现代 ARM64 手机优先选 ARM64，不确定时用通用包 |
+| Windows 2.5.0 | [x64 安装程序](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v2.5.0/TransDot_2.5.0_x64-setup.exe) | Windows 10 / 11 x64，需要 WebView2 运行时 |
+| Web 与 Go | [部署说明](docs/USAGE.md) | 用 Docker Compose 部署，浏览器直接访问自己的 HTTPS 地址 |
 
-**复制图片**　点击快发窗记录旁的复制图标，或点击图片预览右下角的「复制」。复制后面板保持打开。手动写入优先于同时到达的自动复制。若切换应用导致窗口失焦，客户端会尝试通过 Windows 原生接口完成复制。
+**已安装的用户**先备份并更新服务端，再刷新网页。Android 使用原签名覆盖安装，或在「设置」中检查更新。Windows 先完成传输、保存未发送的草稿，在托盘选「完全退出」，再安装到原目录。沿用原服务器和用户资料时，仍有效的配对与设置会保留。
 
-设备通过二维码配对，无需注册第三方账号。共享时间线中的消息、上传文件和 SQLite 数据库保存在你的服务器上。
+[Android 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.0) · [Windows 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.0)
 
-### 只给临时电脑看选定的旧消息
-
-在 Android 主手机长按一条消息，按需继续点选或长按另一条选中整段。点「共享给设备」，选择仍在授权期内的临时电脑，再点「确认共享」。电脑会在原时间位置看到所选记录，可以复制和下载仍有效的附件，无需重新发送。其他设备不会收到副本。共享不会放开其余历史，也不会延长授权。
-
-请更新服务端和 Android 至 1.8.0、Windows 至 2.4.0 或更高版本，网页刷新后使用。授权到期或撤销后无法再从服务器访问，已经复制或下载的内容仍可能留在电脑上。
-
-## 可以做什么
-
-| 功能 | 使用方式 |
-| --- | --- |
-| 💬 共享时间线 | 收发文字、图片和文件，全文搜索并定位上下文 |
-| Android 消息操作 | 点文字复制，长按选中并编辑，点其他消息多选，再长按另一条选中整段 |
-| 📂 批量传输 | Web 支持选择、拖放和粘贴文件，Android 支持多文件及默认保存目录 |
-| Android 下载 | 在默认目录发现同名文件时，可打开已有文件、另存一份或取消。下载中点「取消下载」会停止传输并清理本次未完成的文件 |
-| Android 上传失败 | 点「重试」只重发这一项，点「移除」清除本地任务，保留手机原文件和已发送的消息 |
-| Web 图片预览 | 右上角可删除当前图片、查看原图或按原文件名下载。删除前需要确认 |
-| 🔗 设备配对 | 首次扫码初始化，授权多个浏览器，查看及撤销设备权限 |
-| 📱 重绑手机 | 已授权 Web 生成重绑二维码，APP 重装后恢复连接并轮换旧凭据 |
-| ⚡ [局域网快传](#局域网快传) | 手机自动发现在线电脑，Windows 在后台接收，文件直接存入系统「下载」 |
-| 💾 备份恢复 | Linux 宿主机脚本创建一致性备份，恢复前验证并保留安全备份 |
-
-### 附件与图片
-
-在 Android 设置中选好默认保存目录后，下载前会检查同名文件。「另存一份」会在扩展名前自动加编号。未设默认目录时，由系统选择保存位置，应用会检查本设备最近保存且仍获授权访问的同一附件。文件和原图下载都支持取消，清理失败时会提示检查保存目录。
-
-在 Web 预览中点「查看原图」切到 100% 大小，滚动查看细节。点「适应窗口」或按 `Esc` 可还原。确认删除会同步到其他设备并删除附件原件。原图过期后只保留可用的缩略图。
-
-[Android 1.6.1](docs/releases/v1.6.1.md) 和新版 Web 在服务端支持时将 HTML 文档作为具名文件上传，保留原始文件名和内容。下载时浏览器会将 HTML 保存为附件。建议先更新服务端，再更新手机。旧客户端仍可使用原上传接口。若站点的安全策略仍拒绝文件，请检查对应的上传日志，或在同一局域网内使用快传。
+> [!IMPORTANT]
+> 常规升级使用 `sh docker/update.sh`，先确认宿主机上的改动已妥善保存。请勿运行 `docker compose down -v` 或 `sh docker/reset.sh RESET`，这些命令会删除数据卷。详见[备份与恢复](docker/README.md)。
 
 ## 快速开始
 
 ### 1. 部署服务
 
-Linux 服务器需要 Docker 和 Docker Compose。克隆后编辑 `.env`：
+准备一台安装了 Docker 和 Docker Compose 的 Linux 服务器。在服务器上克隆仓库，复制环境配置模板。
 
 ```sh
 git clone https://github.com/xiaoxiaoxiaoHuanGe/TransDot.git transdot
@@ -68,7 +47,7 @@ cd transdot
 cp .env.example .env
 ```
 
-为反向代理设置以下内容，将域名替换为自己的 HTTPS 入口：
+编辑 `.env`，将示例域名替换为自己的 HTTPS 入口。
 
 ```env
 HOST_BIND=127.0.0.1
@@ -77,34 +56,60 @@ PUBLIC_URL=https://transdot.example.com
 OWNER_SETUP_TOKEN=
 ```
 
-`PUBLIC_URL` 只填 HTTPS Origin，不带业务路径、查询参数或片段。
-`OWNER_SETUP_TOKEN` 可留空，首次扫码不需要它；如设置手动恢复密钥，需至少 32 个随机字符。
-需要 Go 下载代理时，可设置 `GOPROXY=https://goproxy.cn,direct`。
+`PUBLIC_URL` 只填 HTTPS 来源，可带端口，不能带路径、查询参数或片段。首次扫码可留空 `OWNER_SETUP_TOKEN`。如需手动初始化，请设置至少 32 个随机字符。需要 Go 下载代理时，可设置 `GOPROXY=https://goproxy.cn,direct`。
 
 ```sh
 docker compose -p transdot up -d --build
 curl --fail http://127.0.0.1:5757/healthz
 ```
 
-健康检查应返回 `{"status":"ok"}`。将 1Panel 或其他反向代理指向 `http://127.0.0.1:5757`，
-配置可信 HTTPS 证书和 WebSocket；公开地址需与 `PUBLIC_URL` 一致。
-详细配置及非标准端口示例见 [部署与使用](docs/USAGE.md)。
+健康检查应返回 `{"status":"ok"}`。将 1Panel 或其他反向代理指向 `http://127.0.0.1:5757`，配置受信任的 HTTPS 证书和 WebSocket。公开地址应与 `PUBLIC_URL` 一致。[非标准端口与部署示例](docs/USAGE.md)
 
-### 2. 安装并配对
+### 2. 连接手机和电脑
 
-从 [Releases](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/latest) 下载 APK，系统要求 **Android 6.0+**。
-`arm64-v8a` 包适合现代 ARM64 手机；不确定架构时选择 `universal` 包。正式 APK 要求 HTTPS。
+1. 浏览器打开新部署的服务地址。首次使用时，网页会显示一次性绑定码。
+2. 在 Android 上点「扫码连接服务器」，核对地址和实例指纹后确认。手机成为管理设备授权的主手机，网页进入时间线。正式 APK 只连接 HTTPS。
+3. 在另一台电脑上打开网页，或在 Windows 客户端填写同一个服务器地址。在主手机点「添加浏览器」，扫描电脑上的二维码或输入 6 位码。
+4. 公用电脑可选临时授权 1、2、3 小时，默认 1 小时，从电脑领取授权时计时。临时设备默认只能看到授权后的新内容。自己的电脑可选「长期信任」查看全部历史。
 
-1. 浏览器打开服务地址，在未初始化页面查看一次性二维码。
-2. APP 点击“扫码连接服务器”，核对地址和实例指纹后确认。
-3. APP 保存 Android Master 凭据，Web 进入时间线。
-4. 添加其他浏览器或 Windows 客户端时，在 APP 选择“添加浏览器”，扫码或输入电脑显示的 6 位备用码。
-5. 在手机上选择临时 1、2、3 小时或「长期信任」。默认临时 1 小时，从电脑领取授权时开始计时。临时设备默认只能查看授权后的新内容，发来的文字需手动复制。长期信任允许查看全部历史。
+默认最多授权 10 个浏览器。配对码默认 120 秒内有效，仅可使用一次。授权失效后在电脑点「重新连接」，再用手机确认。手机重装时，可在已授权网页中选择「重新绑定手机」，按[重绑步骤](docs/USAGE.md#app-重装后重新绑定)恢复并轮换凭据。
 
-[Android 1.7.0](docs/releases/v1.7.0.md) 配合新版服务端可选择临时时长。旧版配对服务仍按原有能力显示授权选项，升级不会改变已有授权的期限。
+<details>
+<summary>查看 Android 连接、传输与授权界面</summary>
 
-默认最多同时授权 10 个浏览器，二维码默认有效期 120 秒，仅可使用一次。授权失效时，在电脑上点“重新连接”，用手机扫描新码确认。
-APP 重装后，可从已授权 Web 点击“重新绑定手机”，详见 [重绑步骤](docs/USAGE.md#app-重装后重新绑定)。
+<p align="center">
+  <img width="30%" alt="扫码或手动连接服务器" src="android/app/src/screenshotTestDebug/reference/com/transdot/transferassistant/ui/OnboardingScreenshotTestKt/SetupLightPreview_Setup%20light_244db5ff_0.png">
+  <img width="30%" alt="深色时间线中的消息、附件和传输进度" src="android/app/src/screenshotTestDebug/reference/com/transdot/transferassistant/ui/TimelineUiScreenshotTestKt/TimelineMessagesDarkPreview_Timeline%20messages%20dark_d3e49fab_0.png">
+  <img width="30%" alt="管理已授权的电脑，区分长期信任与临时授权" src="android/app/src/screenshotTestDebug/reference/com/transdot/transferassistant/ui/TimelineUiScreenshotTestKt/BrowserDevicesLightPreview_Browser%20devices%20light_6713742e_0.png">
+</p>
+
+以上为项目的 Compose 截图测试预览，使用示例数据。
+
+</details>
+
+## 日常使用
+
+**Windows 快发。** 按 `Ctrl + Alt + T` 打开[快发窗](desktop-v2/README.md)，输入或粘贴后按 `Enter` 发送，`Shift + Enter` 换行。快发窗默认显示三条记录，滚动查看更多，右键可复制或查看全文。再按快捷键可收起面板并保留草稿。发送成功且没有新草稿时自动收起。要修改快捷键，请右键托盘图标，选择「快捷键设置」。
+
+**复制文字和图片。** 手机与网页点文字即可复制。Windows 可自动复制手机和可信设备发来的新内容，临时设备发来的文字需手动复制。点击快发窗的复制图标或图片预览中的「复制」后，面板保持打开。手动操作优先，窗口失焦时会尝试 Windows 原生剪贴板接口。
+
+**搜索和编辑。** 在网页上按 `Ctrl + K` 搜索文字或文件名，点结果定位上下文，再点「回到最新消息」。Android 长按消息进入选择模式，可编辑支持修改的文字。重连时会保留较新的编辑内容。网页首次加载失败时，点「重试」可保留当前草稿。
+
+**分享指定的旧消息。** 在 Android 主手机上长按第一条消息，再点选其他消息或长按另一条选中整段。点「共享给设备」，选择仍在授权期内的临时电脑，点「确认共享」。所选记录按原时间显示，可复制或下载仍有效的附件。其他历史仍受限，授权期限不变。已复制或下载的内容可能留在电脑上。
+
+### 附件与图片
+
+| 操作 | 处理方式 |
+| --- | --- |
+| 批量发送 | 网页支持选择、拖放和粘贴文件。Android 可一次选择多个文件 |
+| Android 上传失败 | 「重试」只重发该项。「移除」清除本地任务，手机原文件和已发送消息保留 |
+| Android 下载 | 可设置默认目录。遇到同名文件可打开已有文件、另存一份或取消，另存时自动编号 |
+| Android 取消下载 | 文件和原图均支持取消。应用尝试移除本次未完成的文件，清理失败时会提示检查保存目录 |
+| Web 图片预览 | 「查看原图」按 100% 显示，点「适应窗口」或按 `Esc` 还原。可按原文件名下载，确认删除会同步移除原件 |
+
+未设默认下载目录时，Android 由系统询问保存位置，应用会复查最近保存且仍有访问权限的同一附件。时间线中的附件按服务器设置到期，原图过期后只能查看仍可用的缩略图。
+
+[Android 1.6.1](docs/releases/v1.6.1.md) 起，配合支持的服务端，手机和网页可将 HTML 文档作为具名附件上传，保留文件名和内容。旧客户端仍可使用原上传接口。如果站点策略拒绝此类文件，可检查上传日志或使用局域网快传。
 
 ## 局域网快传
 
@@ -129,46 +134,47 @@ APP 重装后，可从已授权 Web 点击“重新绑定手机”，详见 [重
 快传采用分批读写和预读来减少大文件传输时的等待。服务器只负责交换连接信息，文件直接在设备间传输，不进入共享时间线。
 每批最多 **20 个文件**，单个最大 **2 GiB**。接收端校验文件大小和 SHA-256，取消或校验失败时清理未完成文件。断线后需重新发送，不会自动改走云端。
 
-如果能发现电脑却连不上，请检查访客网络、AP 隔离、VPN 或防火墙是否阻止了设备互访，再点「重新连接」。更多说明见[局域网快传使用指南](docs/USAGE.md#局域网快传)。
+快传使用 WebRTC 主机候选地址，不使用 STUN 或 TURN。能发现电脑却连不上时，请检查访客网络、AP 隔离、VPN 和防火墙。模拟器或虚拟网络可能无法解析浏览器公布的 mDNS 地址。确认两端可互访后再点「重新连接」。更多说明见[局域网快传使用指南](docs/USAGE.md#局域网快传)。
 
-## 存储与使用边界
+## 数据与开发
 
-> [!IMPORTANT]
-> 普通更新使用 `sh docker/update.sh`。`docker compose down -v` 和 `sh docker/reset.sh RESET` 会删除数据卷，不能作为升级步骤。
-
-- 数据卷为 `transfer-assistant-data`，对应容器 `/app/data`；更新保留数据与设备授权。
-- 云端默认单文件 300 MiB、单批 500 MiB / 20 个文件，文件池 1 GiB；图片和附件默认保留 30 天。
-- 局域网快传通过 WebRTC 直连，仅使用 Host ICE，不使用 STUN/TURN。
-- Android 在后台关闭时间线 WebSocket，回到前台重新同步；不承诺 APP 关闭时实时接收消息。
-- `.env`、设备凭据和备份含私有信息，不应上传公开仓库。备份包含消息、文件及部分 Token 哈希，需妥善保管。
+- 服务端使用 `transfer-assistant-data` 数据卷，对应容器 `/app/data`。请分别备份数据卷和 `.env`，避免公开设备凭据、消息、附件或备份中的令牌摘要。
+- 服务端默认限制为单文件 300 MiB、每批 500 MiB 且最多 20 个文件，文件池 1 GiB。图片和附件默认保留 30 天。
+- Android 在后台会关闭时间线连接，回到前台时重新同步。应用关闭期间无法保证实时接收。
 
 <details>
-<summary>本地 Docker 与开发检查</summary>
+<summary>本地部署与检查命令</summary>
 
-本地可使用 Docker Desktop / Engine。复制 `.env.example` 后，未设置 `PUBLIC_URL` 时用请求地址作为开发入口。
-浏览器访问 `http://localhost:5757`；手机填写电脑的局域网 IP，HTTP 仅限 Debug APK。
+本地可使用 Docker Desktop 或 Engine。复制 `.env.example` 后，未设置 `PUBLIC_URL` 时用请求地址作为开发入口。浏览器访问 `http://localhost:5757`。手机使用电脑的局域网 IP，HTTP 仅限 Debug APK。
 
 ```powershell
 docker compose -p transdot up -d --build
 Invoke-RestMethod http://localhost:5757/healthz
 ```
 
-从仓库根目录分别进入以下目录执行：
+从仓库根目录分别进入下列目录执行检查。Windows 客户端构建时会引用同一仓库的 `web/src`，请保留完整项目。
 
-| 组件 | 检查 |
+| 目录 | 命令 |
 | --- | --- |
-| Go 服务端 | `cd server`，`go test ./...` |
-| Web | `cd web`，`npm ci`，`npm test`，`npm run build` |
-| Android | `cd android`，`.\gradlew.bat --no-daemon testDebugUnitTest assembleDebug` |
+| `server` | `go test ./...`，`go vet ./...`。在支持的环境中可运行 `go test -race ./...` |
+| `web` | `npm ci`、`npm test`、`npm run build` |
+| `desktop-v2` | `npm ci`、`npm run icons`、`npm test`、`npm run client`、`cargo test --manifest-path src-tauri/Cargo.toml` |
+| `android` | `.\gradlew.bat --no-daemon testDebugUnitTest assembleDebug`，截图回归用 `.\gradlew.bat --no-daemon validateDebugScreenshotTest` |
 
-Android 构建与签名见 [开发说明](android/README.md)，Debug APK 输出到 `android/app/build/outputs/apk/debug/app-debug.apk`。
+[Android 构建与签名](android/README.md) · [Windows 构建与验收](desktop-v2/README.md#构建与验收)。调试 APK 默认位于 `android/app/build/outputs/apk/debug/app-debug.apk`。
+
+</details>
+
+<details>
+<summary>旧版本兼容说明</summary>
+
+- [Android 1.7.0](docs/releases/v1.7.0.md) 起配合新版服务端可选择临时授权时长。旧服务端保留原有授权选项，升级不改变已有授权的期限。
+- [共享指定历史](docs/releases/v1.8.0.md) 需要配套的服务端、Android 1.8.0 和 Windows 2.4.0 或更高版本。共享的旧消息只读，重复共享不会生成副本。
 
 </details>
 
 ## 文档与许可
 
-完整的云部署、本地部署、浏览器授权、局域网快传、参数、更新日志查看、备份与恢复命令见 [部署与使用](docs/USAGE.md)。
-维护脚本说明见 [docker/README.md](docker/README.md)。
+[部署与使用](docs/USAGE.md) 包含反向代理、浏览器授权、参数、更新日志和备份恢复步骤。[维护脚本说明](docker/README.md) 列出了 Linux 宿主机上的维护命令。
 
-项目由 [xiaoxiaoxiaoHuanGe](https://github.com/xiaoxiaoxiaoHuanGe) 维护，第三方依赖遵循各自许可证。
-当前仓库未提供源码许可证，公开可读不等于已授予任意使用、修改或分发的许可。
+项目由 [xiaoxiaoxiaoHuanGe](https://github.com/xiaoxiaoxiaoHuanGe) 维护，第三方依赖遵循各自许可证。当前仓库未提供源码许可证，公开可读不等于已授予任意使用、修改或分发的许可。

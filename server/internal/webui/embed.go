@@ -2,12 +2,15 @@ package webui
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -19,8 +22,9 @@ import (
 var embeddedAssets embed.FS
 
 type handler struct {
-	assets fs.FS
-	index  []byte
+	assets   fs.FS
+	index    []byte
+	indexTag string
 }
 
 func NewHandler() (http.Handler, error) {
@@ -33,7 +37,7 @@ func NewHandler() (http.Handler, error) {
 		return nil, fmt.Errorf("read embedded index.html: %w", err)
 	}
 
-	return &handler{assets: assets, index: index}, nil
+	return &handler{assets: assets, index: index, indexTag: fmt.Sprintf(`"%x"`, sha256.Sum256(index))}, nil
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -48,19 +52,22 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if info, err := fs.Stat(h.assets, assetPath); err == nil && !info.IsDir() {
-		contents, readErr := fs.ReadFile(h.assets, assetPath)
-		if readErr != nil {
-			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-			return
+	if strings.HasPrefix(assetPath, "assets/") {
+		w.Header().Add("Vary", "Accept-Encoding")
+		// Ranges refer to the original resource, never an encoded byte offset.
+		if r.Header.Get("Range") == "" {
+			for _, coding := range acceptedCodings(r.Header.Get("Accept-Encoding")) {
+				suffix := ".br"
+				if coding == "gzip" {
+					suffix = ".gz"
+				}
+				if h.serveAsset(w, r, assetPath, suffix, coding) {
+					return
+				}
+			}
 		}
-		if contentType := mime.TypeByExtension(path.Ext(assetPath)); contentType != "" {
-			w.Header().Set("Content-Type", contentType)
-		}
-		if strings.HasPrefix(assetPath, "assets/") {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		}
-		http.ServeContent(w, r, assetPath, info.ModTime(), bytes.NewReader(contents))
+	}
+	if h.serveAsset(w, r, assetPath, "", "") {
 		return
 	}
 
@@ -69,7 +76,87 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.serveIndex(w, r)
 }
 
+// Prefer Brotli for equal weights. Do not send a coding the client explicitly disabled.
+func acceptedCodings(value string) []string {
+	br, gz, wildcard := -1.0, -1.0, 0.0
+	for _, part := range strings.Split(strings.ToLower(value), ",") {
+		name, params, hasParams := strings.Cut(part, ";")
+		weight := 1.0
+		if hasParams {
+			key, raw, ok := strings.Cut(params, "=")
+			parsed, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+			if !ok || strings.TrimSpace(key) != "q" || err != nil || !(parsed >= 0 && parsed <= 1) {
+				weight = 0
+			} else {
+				weight = parsed
+			}
+		}
+		switch strings.TrimSpace(name) {
+		case "br":
+			br = weight
+		case "gzip":
+			gz = weight
+		case "*":
+			wildcard = weight
+		}
+	}
+	if br < 0 {
+		br = wildcard
+	}
+	if gz < 0 {
+		gz = wildcard
+	}
+	switch {
+	case br > 0 && gz > br:
+		return []string{"gzip", "br"}
+	case br > 0 && gz > 0:
+		return []string{"br", "gzip"}
+	case br > 0:
+		return []string{"br"}
+	case gz > 0:
+		return []string{"gzip"}
+	default:
+		return nil
+	}
+}
+
+func (h *handler) serveAsset(w http.ResponseWriter, r *http.Request, name, suffix, coding string) bool {
+	file, err := h.assets.Open(name + suffix)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.IsDir() {
+		return false
+	}
+	// Embedded regular files implement io.ReadSeeker. Avoid copying the entire
+	// JS bundle to a fresh byte slice for every open tab.
+	reader, ok := file.(io.ReadSeeker)
+	if !ok {
+		contents, err := io.ReadAll(file)
+		if err != nil {
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			return true
+		}
+		reader = bytes.NewReader(contents)
+	}
+	if mimeType := mime.TypeByExtension(path.Ext(name)); mimeType != "" {
+		w.Header().Set("Content-Type", mimeType)
+	}
+	if strings.HasPrefix(name, "assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	if coding != "" {
+		w.Header().Set("Content-Encoding", coding)
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	}
+	http.ServeContent(w, r, name, info.ModTime(), reader)
+	return true
+}
+
 func (h *handler) serveIndex(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("ETag", h.indexTag)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(h.index))

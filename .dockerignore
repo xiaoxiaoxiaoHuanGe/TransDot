@@ -1,12 +1,19 @@
-.git
-.github
-.idea
-.vscode
-.env
-data
+# Only these two source trees are copied by the Dockerfile. Keep local
+# signing material, application data and build caches out of the context.
+*
+!server/
+!server/**
+!web/
+!web/**
+**/.env
+**/.env.local
+**/.env.*.local
+server/.gocache
+server/.gomodcache
+server/data
+server/bin
+server/*.exe
+server/*.test
 web/node_modules
 web/dist
-android/.gradle
-android/**/build
-*.md
-!README.md
+web/*.tsbuildinfo

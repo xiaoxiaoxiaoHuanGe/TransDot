@@ -177,6 +177,23 @@ it('keeps the same QR through a network failure and retries login after approval
   expect(Socket.opened).toHaveLength(1)
 })
 
+it('keeps a single in-flight phone rebind check even when several intervals pass', async () => {
+  const rebind = '/api/v1/rebind/sessions'
+  const status = rebind + '/fresh/status'
+  routes[rebind] = qr
+  let release!: (response: Response) => void
+  routes[status] = () => new Promise(resolve => { release = resolve })
+  await render()
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="更多操作"]')!.click())
+  const action = Array.from(container.querySelectorAll('button')).find(button => button.textContent === '重新绑定手机')!
+  await act(async () => action.click())
+  await advance(6000)
+  expect(paths.filter(url => url === status)).toHaveLength(1)
+  await act(async () => release(json({ status:'expired' })))
+  await advance(6000)
+  expect(paths.filter(url => url === status)).toHaveLength(1)
+})
+
 it('does not overlap slow pairing polls or retry after rejection', async () => {
   routes[auth] = () => unauthorized()
   let finish!: (value: Response) => void
@@ -197,6 +214,127 @@ it('pulls messages again after subscribing if the initial snapshot was already i
   routes[messages] = () => json({ messages: [] })
   await act(async () => finish(json({ messages: [] })))
   expect(paths.filter(p => p === messages)).toHaveLength(2)
+})
+
+it('cancels the active upload and drops queued files when the device is revoked', async () => {
+  let starts = 0, stops = 0
+  vi.stubGlobal('XMLHttpRequest', class {
+    upload = {}
+    onabort?: () => void
+    open() {}
+    setRequestHeader() {}
+    send() { starts++ }
+    abort() { stops++; this.onabort?.() }
+  })
+  routes['/api/v1/upload-batches'] = () => json({uploads:['1','2'].map(id => ({
+    upload_id:id, upload_url:'/api/v1/uploads/'+id, kind:'file',
+  }))})
+  await render()
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]:not([accept])')!
+  Object.defineProperty(input,'files',{value:[new File(['a'],'a.pdf'),new File(['b'],'b.pdf')]})
+  await act(async () => { input.dispatchEvent(new Event('change',{bubbles:true})) })
+  expect(starts).toBe(1)
+  await act(async () => Socket.opened[0].revoke('old'))
+  expect(stops).toBe(1)
+  expect(starts).toBe(1)
+})
+
+it('starts the first page without waiting for history metadata, but blocks rendering until checked', async () => {
+  let release!: (r: Response) => void
+  routes['/api/v1/history'] = () => new Promise(resolve => { release = resolve })
+  routes[messages] = () => json({ messages: [{ id:'pre', source_device_id:'other', source_device_type:'android_master',
+    created_at:'2026-01-01T00:00:00Z', type:'text', text_content:'未检查' }] })
+  await render()
+  expect(paths).toContain(messages)
+  expect(container.textContent).not.toContain('未检查')
+  await act(async () => release(unauthorized('DEVICE_EXPIRED')))
+  expect(container.textContent).not.toContain('未检查')
+  expect(container.querySelector('.state-panel button')?.textContent).toBe('重新连接')
+})
+
+it('keeps a newer edit across a delayed snapshot but drops records no longer visible', async () => {
+  const item = { id: 'a', type: 'text', source_device_id: 'phone', source_device_type: 'android_master',
+    created_at: '2026-09-10T12:00:00Z', text_content: '新版内容', revision: 4 }
+  routes[messages] = () => json({ messages: [item, {...item,id:'b'}] })
+  await render()
+  routes[messages] = () => json({ messages: [{...item,revision:2,text_content:'旧版内容'}] })
+  await act(async () => Socket.opened[0].onopen?.())
+  expect(container.querySelector('#message-a')?.textContent).toContain('新版内容')
+  expect(container.querySelector('#message-b')).toBeNull()
+})
+
+it('distinguishes an unavailable timeline from a confirmed empty one and retries in place', async () => {
+  routes[messages] = () => json({}, 503)
+  await render()
+  expect(container.textContent).not.toContain('发送第一条消息')
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('503')
+  routes[messages] = () => json({ messages: [] })
+  const composer = container.querySelector<HTMLTextAreaElement>('textarea')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, '保留这条草稿')
+    composer.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const retry = container.querySelector<HTMLButtonElement>('[aria-label="重新加载消息"]')!
+  await act(async () => retry.click())
+  expect(container.textContent).toContain('发送第一条消息')
+  expect(container.textContent).not.toContain('503')
+  expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('保留这条草稿')
+  expect(Socket.opened).toHaveLength(1)
+})
+
+it('honors a late authorization failure even if the page fails first', async () => {
+  let finish!: (r: Response) => void
+  routes['/api/v1/history'] = () => new Promise(resolve => { finish = resolve })
+  routes[messages] = () => json({},503)
+  await render()
+  await act(async () => finish(unauthorized('DEVICE_REVOKED')))
+  expect(container.querySelector('.state-panel button')?.textContent).toBe('重新连接')
+})
+
+it('does not undo a newer edit when a delayed event arrives', async () => {
+  const note = { id: 'note', type: 'text', source_device_id: 'phone', source_device_type: 'android_master',
+    created_at: '2026-08-01T00:00:00Z', text_content: '最新内容', revision: 4 }
+  routes[messages] = () => json({ messages: [note] })
+  await render()
+  const update = (revision: number, text_content: string) => act(async () => {
+    Socket.opened[0].onmessage?.({ data: JSON.stringify({ type: 'message.updated', data: { ...note, text_content, revision } }) })
+  })
+  await update(2, '过时版本')
+  expect(container.querySelector('#message-note')?.textContent).toContain('最新内容')
+  await update(5, '更新成功')
+  expect(container.querySelector('#message-note')?.textContent).toContain('更新成功')
+})
+
+it('keeps distinct image groups when files from the same batch are interleaved', async () => {
+  const note = { type: 'image', source_device_id: 'phone', source_device_type: 'android_master',
+    created_at: '2026-08-01T00:00:00Z', batch_id: 'shared', file: { status: 'available', original_filename: '示例图.png' } }
+  routes[messages] = () => json({ messages: [{ ...note, id: '1' }, { ...note, id: '2', source_device_id: 'other' }, { ...note, id: '3' }] })
+  const errors = vi.spyOn(console, 'error')
+  try {
+    await render()
+    expect(container.querySelectorAll('article')).toHaveLength(3)
+    expect(errors.mock.calls.flat().join(' ')).not.toContain('same key')
+  } finally { errors.mockRestore() }
+})
+
+it('mounts recent history first, then renders earlier blocks as they enter the viewport', async () => {
+  const observers: Array<() => void> = []
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe() { observers.push(() => this.callback([{ isIntersecting: true }])) }
+    disconnect() {}
+  })
+  const notes = Array.from({ length: 96 }, (_, i) => ({
+    id: String(i), source_device_id: 'phone', source_device_type: 'android_master', type: 'text',
+    text_content: '记录' + i, created_at: new Date(1700000000000 + i).toISOString(),
+  }))
+  routes[messages] = () => json({ messages: notes })
+  await render()
+  expect(container.querySelectorAll('article').length).toBeLessThan(60)
+  expect(container.querySelector('#message-95')).toBeTruthy()
+  await act(async () => { observers.forEach(show => show()) })
+  expect(container.querySelector('#message-0')).toBeTruthy()
+  expect(container.querySelectorAll('article')).toHaveLength(96)
 })
 
 it('limits the temporary UI and clears it at expiry even if offline', async () => {

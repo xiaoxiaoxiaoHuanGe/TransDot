@@ -88,7 +88,7 @@ func websocketEndpoint(
 				_ = connection.Close(websocket.StatusPolicyViolation, "device replaced")
 				return
 			case <-subscription.Shutdown():
-				_ = connection.Close(websocket.StatusGoingAway, "server shutdown")
+				_ = connection.Close(websocket.StatusGoingAway, "reconnect and resync")
 				return
 			case <-pingTicker.C:
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

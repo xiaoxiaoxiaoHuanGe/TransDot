@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
@@ -84,7 +85,7 @@ class TimelineViewModel(
     private val notifier: TransferNotifier = TransferNotifier.None,
     private val destinations: DownloadDestinations? = null,
 ) : ViewModel() {
-    private val session: StoredSession? = sessionStore.load()
+    private var session: StoredSession? = sessionStore.load()
     private val mutableUiState = MutableStateFlow(
         TimelineUiState(
             errorMessage = if (session == null) "Android Master 凭据不可用。" else null,
@@ -371,7 +372,7 @@ class TimelineViewModel(
                 .onSuccess { page ->
                     mutableUiState.update {
                         it.copy(
-                            messages = mergeMessages(page.messages, it.messages),
+                            messages = mergeMessages(it.messages, page.messages),
                             nextBefore = page.nextBefore,
                             isLoadingOlder = false,
                         )
@@ -463,13 +464,13 @@ class TimelineViewModel(
     }
 
     fun clearError() {
-        mutableUiState.update { it.copy(errorMessage = null, credentialInvalid = false) }
+        mutableUiState.update { it.copy(errorMessage = null) }
     }
 
     private fun showContext(context: MessageContext) {
         mutableUiState.update {
             it.copy(
-                messages = context.messages,
+                messages = reconcilePage(it.messages, context.messages),
                 nextBefore = null,
                 highlightedMessageId = context.targetMessageId,
                 searchOpen = false,
@@ -487,7 +488,7 @@ class TimelineViewModel(
                 .onSuccess { page ->
                     mutableUiState.update {
                         it.copy(
-                            messages = page.messages,
+                            messages = reconcilePage(it.messages, page.messages),
                             nextBefore = page.nextBefore,
                             isInitialLoading = false,
                             errorMessage = null,
@@ -558,7 +559,9 @@ class TimelineViewModel(
     private fun applyRealtimeEvent(event: TimelineEvent) {
         when (event) {
             is TimelineEvent.Updated -> mutableUiState.update { state ->
-                state.copy(messages = state.messages.map { if (it.id == event.message.id) event.message else it }, searchResults = emptyList())
+                val updated = applyMessage(state.messages, event.message, allowInsert = false)
+                if (updated === state.messages && state.searchResults.isEmpty()) state
+                else state.copy(messages = updated, searchResults = emptyList())
             }
             TimelineEvent.HistoryChanged -> mutableUiState.update { it.copy(deviceListRevision = it.deviceListRevision + 1) }
             is TimelineEvent.Created -> mutableUiState.update {
@@ -614,6 +617,7 @@ class TimelineViewModel(
     }
 
     private fun handleFailure(failure: Throwable, update: (TimelineUiState) -> TimelineUiState = { it }) {
+        if (failure is CancellationException || mutableUiState.value.credentialInvalid) return
         if (failure is TimelineFailure.Conflict) refreshLatest()
         if (failure is TimelineFailure.Unauthorized) {
             markCredentialInvalid(failure.message.orEmpty())
@@ -625,27 +629,21 @@ class TimelineViewModel(
     }
 
     private fun markCredentialInvalid(message: String) {
-        downloadJob?.cancel()
-        started = false
-        connectionGeneration += 1
-        reconnectJob?.cancel()
-        connection?.close()
-        connection = null
-        mutableUiState.update {
-            it.copy(
-                credentialInvalid = true,
-                downloadConflict = null, saveRequest = null, completedDownload = null,
-                connectionState = TimelineConnectionState.Offline,
-                errorMessage = message,
-                isSending = false,
-                isLoadingOlder = false,
-                isSearching = false,
-                isDeleting = false,
-                isUploading = false,
-                downloadMessageId = null,
-                downloadProgress = null,
-            )
-        }
+        // This ViewModel belongs to one identity. Do not let pending snapshots,
+        // searches or upload callbacks repopulate it after session replacement.
+        session = null
+        stop()
+        bufferedEvents.clear()
+        viewModelScope.coroutineContext.cancelChildren()
+        val previous = mutableUiState.value
+        mutableUiState.value = TimelineUiState(
+            credentialInvalid = true,
+            draft = if (previous.editing == null) previous.draft else savedDraft,
+            isInitialLoading = false,
+            connectionState = TimelineConnectionState.Offline,
+            errorMessage = message,
+        )
+        savedDraft = ""
     }
 
     override fun onCleared() {
@@ -671,9 +669,6 @@ class TimelineViewModel(
         const val MAX_TEXT_BYTES = 100 * 1024
 
         fun mergeMessages(current: List<TimelineMessage>, incoming: List<TimelineMessage>): List<TimelineMessage> =
-            (current + incoming)
-                .associateBy(TimelineMessage::id)
-                .values
-                .sortedWith(compareBy(TimelineMessage::createdAt, TimelineMessage::id))
+            mergeTimeline(current, incoming)
     }
 }

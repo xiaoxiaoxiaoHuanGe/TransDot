@@ -28,6 +28,7 @@ import { useInbox, type Alert } from './useInbox'
 import { useUploads } from './transfers'
 import { Composer } from './Composer'
 import { RecordRow } from './Records'
+import { useRecordWindow } from './useRecordWindow'
 import { Flyout, Sheet, TitleBar, Tool } from './controls'
 import { type Overlay, RecordDialog } from './Dialogs'
 import { Pairing } from './Pairing'
@@ -97,7 +98,9 @@ export function Workspace({
       ? inbox.messages.find((item) => item.id === overlay.id) ||
         inbox.results?.find((item) => item.id === overlay.id)
       : undefined
-  const chosen = rows.filter((item) => selected.has(item.id))
+  const windowed = useRecordWindow(list, rows, quick)
+  const { focusRecord, sync } = windowed
+  const chosen = selected.size ? rows.filter((item) => selected.has(item.id)) : []
   const downloads = chosen.flatMap((m) => {
     const url = filePath(m.file?.download_url)
     return url && m.file?.status === 'available' ? [url] : []
@@ -128,7 +131,8 @@ export function Workspace({
   }, [finding, quick])
   useEffect(() => {
     if (list.current) list.current.scrollTop = 0
-  }, [query, filter, quick, focusVersion])
+    sync()
+  }, [query, filter, quick, focusVersion, sync])
   useEffect(() => {
     if (!inbox.permissions) return
     setOverlay(undefined)
@@ -188,14 +192,6 @@ export function Workspace({
       cancelSelection()
     } catch (e) {
       inbox.fail(e)
-    }
-  }
-
-  const focusRecord = (index: number) => {
-    const button = list.current?.querySelectorAll<HTMLButtonElement>('[data-record]')[index]
-    if (button) {
-      button.focus({ preventScroll: true })
-      button.scrollIntoView?.({ block: 'nearest' })
     }
   }
 
@@ -394,9 +390,7 @@ export function Workspace({
             ))}
           </section>
         )}
-        {quick ? (
-          <div className="quick-label">最近记录</div>
-        ) : (
+        {!quick && (
           <section className="filters" aria-label="筛选和搜索">
             {selecting ? (
               <>
@@ -487,7 +481,8 @@ export function Workspace({
               )}
             </div>
           )}
-          {rows.map((item, i) => (
+          {windowed.before > 0 && <div aria-hidden="true" style={{ height: windowed.before }} />}
+          {windowed.items.map((item, i) => (
             <RecordRow
               key={item.id}
               item={item}
@@ -503,9 +498,10 @@ export function Workspace({
               onOpen={() => setOverlay({ type: 'details', id: item.id, original: item })}
               onEdit={() => setOverlay({ type: 'edit', id: item.id, original: item })}
               onDelete={() => setOverlay({ type: 'delete', ids: [item.id] })}
-              onKey={(e) => handleRowKey(e, item, i)}
+              onKey={(e) => handleRowKey(e, item, windowed.first + i)}
             />
           ))}
+          {windowed.after > 0 && <div aria-hidden="true" style={{ height: windowed.after }} />}
           {!rows.length && (
             <div className="empty records-empty">
               {inbox.loading || (query && inbox.searching) ? (

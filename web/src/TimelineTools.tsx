@@ -17,6 +17,10 @@ const paths = {
   chat: 'M8 9h8m-8 4h5M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-6 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z',
 }
 
+export function TrashIcon() {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M9 7V4.8h6V7M7 7l.8 12h8.4L17 7M10 10.5v5M14 10.5v5" /></svg>
+}
+
 export function Glyph({ name }: { name: keyof typeof paths }) {
   return <svg className="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d={paths[name]} /></svg>
 }

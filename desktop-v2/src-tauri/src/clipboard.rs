@@ -6,9 +6,9 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use image::ImageDecoder;
 
 static LAST: AtomicUsize = AtomicUsize::new(0);
-const LIMIT: usize = 12 * 1024 * 1024;
+pub(super) const LIMIT: usize = 12 * 1024 * 1024;
 
-fn decode(data: &[u8]) -> Result<tauri::image::Image<'static>, String> {
+pub(super) fn decode(data: &[u8]) -> Result<tauri::image::Image<'static>, String> {
     if data.is_empty() || data.len() > LIMIT { return Err("图片不可用或超过 12 MB，请下载原图。".into()); }
     let bad = "无法解析图片，请下载原图。";
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(data))

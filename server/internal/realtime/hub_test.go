@@ -1,9 +1,69 @@
 package realtime
 
 import (
+	"sync"
 	"testing"
 	"time"
 )
+
+func TestSlowSubscriberIsToldToReconnectWithoutBlockingPeers(t *testing.T) {
+	for _, direct := range []bool{false, true} {
+		hub := NewHub()
+		slow := hub.SubscribeConnection("desk", "slow")
+		fast := hub.SubscribeConnection("desk", "fast")
+		for i := 0; i < eventBufferSize+3; i++ {
+			if direct {
+				hub.PublishToConnection("desk", "slow", "message.shared", i)
+				hub.PublishToConnection("desk", "fast", "message.shared", i)
+			} else {
+				hub.Publish("message.created", i)
+			}
+			select {
+			case event := <-fast.Events():
+				if event.Data != i {
+					t.Fatal("out of order")
+				}
+			default:
+				t.Fatal("a fast connection missed a message")
+			}
+		}
+		select {
+		case <-slow.Shutdown():
+		default:
+			t.Fatalf("overflow without resync (direct=%t)", direct)
+		}
+		select {
+		case <-fast.Shutdown():
+			t.Fatal("fast subscriber was disconnected")
+		default:
+		}
+		hub.Close()
+	}
+}
+
+func TestConcurrentPublishRevokeAndUnsubscribe(t *testing.T) {
+	hub := NewHub()
+	var group sync.WaitGroup
+	for worker := 0; worker < 8; worker++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for i := 0; i < 200; i++ {
+				c := hub.Subscribe("device")
+				hub.Publish("message.created", i)
+				if i%7 == 0 {
+					hub.RevokeDevices([]string{"device"})
+				}
+				hub.Unsubscribe(c)
+			}
+		}()
+	}
+	group.Wait()
+	hub.Close()
+	if hub.ConnectionCount("device") != 0 {
+		t.Fatal("subscription leak")
+	}
+}
 
 func TestHubPublishesRevokesAndShutsDown(t *testing.T) {
 	hub := NewHub()

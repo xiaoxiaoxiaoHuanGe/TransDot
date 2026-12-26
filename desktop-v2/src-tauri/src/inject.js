@@ -14,12 +14,18 @@
   // Both the packaged panel and the background receiver share this document.
   let tail = Promise.resolve();
   let manual = 0;
+  let pendingImage;
+  function cancelImage() {
+    pendingImage?.controller.abort();
+    pendingImage = undefined;
+  }
   function enqueue(write) {
     const result = tail.then(write);
     tail = result.catch(() => {});
     return result;
   }
   function manualWrite(write) {
+    cancelImage();
     ++counter;
     ++manual;
     return enqueue(write).finally(() => { --manual; });
@@ -36,6 +42,22 @@
   let latestInitialized = false;
   let snapshotEpoch = 0;
   let ticks = 0;
+  let lastPage;
+  // Keep the same anti-entropy interval even when connected, but avoid
+  // rebuilding React rows when the server returns exactly the same values.
+  function sameRecord(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length &&
+      keys.every(key => key === "file" ? sameRecord(a.file,b.file) : a[key] === b[key]);
+  }
+  function remember(id) {
+    if (seen.size > 1024) {
+      for (const old of seen) { seen.delete(old); if (seen.size <= 512) break; }
+    }
+    seen.add(id);
+  }
   let connected = false;
   let queuedRefresh = false;
   const seen = new Set();
@@ -64,11 +86,13 @@
   }
   // A new pairing in the same WebView must not inherit the old clipboard queue.
   function resetReceiver() {
+    cancelImage();
     lifetime.abort();
     lifetime = new AbortController();
     counter++;
     ownDeviceId = "";
     seen.clear();
+    lastPage = undefined;
     latestInitialized = false;
     queuedRefresh = false;
     connected = false;
@@ -92,23 +116,22 @@
       return url.pathname;
     } catch { return null; }
   }
-  async function imageAsPngBase64(blob) {
-    const objectUrl = URL.createObjectURL(blob);
+  async function asPngBytes(blob) {
+    // Rust checks format and dimensions before decoding. Existing PNGs can
+    // cross the binary IPC bridge without canvas or a second encoding.
+    if (blob.type === "image/png") return new Uint8Array(await blob.arrayBuffer());
+    const bitmap = await createImageBitmap(blob);
     try {
-      const img = new Image();
-      await new Promise((yes, no) => {
-        img.onload = yes; img.onerror = no;
-        img.src = objectUrl;
-      });
-      if (!img.naturalWidth || !img.naturalHeight ||
-          img.naturalWidth * img.naturalHeight > 12_000_000) return null;
+      if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 12_000_000) return null;
       const canvas = document.createElement("canvas");
-      canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
-      canvas.getContext("2d").drawImage(img, 0, 0);
-      const result = canvas.toDataURL("image/png").split(",", 2)[1];
-      return result.length <= 16*1024*1024 ? result : null;
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext("2d").drawImage(bitmap, 0, 0);
+      const png = await new Promise(resolve => canvas.toBlob(resolve,"image/png"));
+      canvas.width = canvas.height = 0;
+      return png && png.size <= 12*1024*1024 ? new Uint8Array(await png.arrayBuffer()) : null;
     } finally {
-      URL.revokeObjectURL(objectUrl);
+      bitmap.close();
     }
   }
   async function onCreated(message) {
@@ -118,13 +141,12 @@
     // temporary sender overwrite or cancel a pending trusted clipboard write.
     if (message.source_authorization_mode !== undefined &&
         message.source_authorization_mode !== "trusted") return;
-    if (seen.size > 1024) {
-      for (const id of seen) { seen.delete(id); if (seen.size <= 512) break; }
-    }
-    seen.add(message.id);
+    remember(message.id);
     if (manual) return;
+    cancelImage();
     const requestId = ++counter;
-    const {signal} = lifetime;
+    if (message.type === "image") pendingImage = {id: message.id, controller: new AbortController()};
+    const signal = pendingImage?.controller.signal || lifetime.signal;
     await updateStatus('收到新' + (message.type === 'text' ? '文字' : '图片') + '，准备写入');
     try {
       if (!await invoke("clipboard_enabled")) {
@@ -144,9 +166,10 @@
         if (!response.ok) return;
         const blob = await response.blob();
         if (blob.size > 12*1024*1024 || !blob.type.startsWith("image/")) return;
-        const data = await imageAsPngBase64(blob);
+        if (signal.aborted) return;
+        const data = await asPngBytes(blob);
         if (data && requestId === counter) {
-          if (!await automatic(requestId, "copy_image_png", {data})) return;
+          if (!await automatic(requestId, "copy_image_png", data)) return;
           await updateStatus('最新图片已写入 Windows 剪贴板');
         }
       }
@@ -155,6 +178,8 @@
       console.warn("[TransDot v2] Clipboard sync error:",error);
       notify("copyError", message.id);
       await updateStatus('剪贴板操作失败: ' + String(error).slice(0,180));
+    } finally {
+      if (pendingImage?.controller.signal === signal) pendingImage = undefined;
     }
   }
   // REST is the durable source of truth. WebSocket wakes us immediately,
@@ -176,11 +201,15 @@
       const page = await response.json();
       if (signal.aborted || epoch !== snapshotEpoch) return;
       if (!Array.isArray(page.messages)) throw new Error('消息列表格式无效');
+      if (lastPage && lastPage.next_before === page.next_before &&
+          lastPage.messages.length === page.messages.length &&
+          page.messages.every((row,i) => sameRecord(row, lastPage.messages[i]))) return;
+      lastPage = page;
       notify("snapshot", page);
       const sorted = page.messages.slice().sort((a,b) =>
         Date.parse(a.created_at || '') - Date.parse(b.created_at || ''));
       if (!latestInitialized) {
-        for (const m of sorted) if (typeof m.id === 'string') seen.add(m.id);
+        for (const m of sorted) if (typeof m.id === 'string') remember(m.id);
         latestInitialized = true;
         await updateStatus('接收器已就绪：实时监听及消息校验均已启用');
       } else {
@@ -188,6 +217,7 @@
       }
     } catch (error) {
       if (signal.aborted) return;
+      lastPage = undefined;
       notify("syncError");
       await updateStatus('消息校验失败：' + String(error).slice(0,120));
     } finally {
@@ -257,14 +287,21 @@
         if (signal.aborted) return;
         try {
           const packet = JSON.parse(event.data);
+          if (pendingImage && (packet.type === "file.expired" || packet.type === "message.deleted")
+              && packet.data?.message_id === pendingImage.id) {
+            ++counter;
+            cancelImage();
+          }
           if (packet.type === "message.created") void onCreated(packet.data);
-          if (packet.type === "message.shared" && packet.data?.id) seen.add(packet.data.id);
+          if (packet.type === "message.shared" && packet.data?.id) remember(packet.data.id);
           if (packet.type === "device.replaced" ||
               (["device.revoked", "device.expired"].includes(packet.type) && packet.data?.id === ownDeviceId)) {
             invalidate();
             return;
           }
-          if (polling && ["message.created", "message.shared", "message.updated", "message.deleted", "file.expired", "device.updated"].includes(packet.type)) {
+          const changed = ["message.created", "message.shared", "message.updated", "message.deleted", "file.expired", "device.updated"].includes(packet.type);
+          if (changed) lastPage = undefined;
+          if (polling && changed) {
             // Do not let an older in-flight REST snapshot undo this live event.
             snapshotEpoch++;
             queuedRefresh = true;
@@ -272,7 +309,9 @@
           if (packet.type === "history.changed" && packet.data?.device_id === ownDeviceId) {
             snapshotEpoch++;
             counter++;
+            cancelImage();
             latestInitialized = false;
+            lastPage = undefined;
             void pollNewMessages();
           }
           notify(packet.type, packet.data);

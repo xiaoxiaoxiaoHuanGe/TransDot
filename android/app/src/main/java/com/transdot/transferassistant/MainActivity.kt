@@ -84,12 +84,13 @@ class MainActivity : ComponentActivity() {
             val sessionStore = remember { SecureSessionStore(applicationContext) }
             val bootstrapRepository = remember { NetworkBootstrapRepository(allowCleartext = BuildConfig.DEBUG) }
             val rebindRepository = remember { NetworkRebindRepository(allowCleartext = BuildConfig.DEBUG) }
-            val validationRepository = remember { NetworkTimelineRepository(allowCleartext = BuildConfig.DEBUG, context = applicationContext) }
+            val validationRepository = remember { lazy { NetworkTimelineRepository(allowCleartext = BuildConfig.DEBUG, context = applicationContext) } }
             val appPreferences = remember { AppPreferences(applicationContext) }
             val downloadDestinationManager = remember { DownloadDestinationManager(applicationContext, appPreferences) }
             val notifier = remember { SystemTransferNotifier(applicationContext, appPreferences) }
             var appSettings by remember { mutableStateOf(appPreferences.load()) }
-            var sessionGeneration by remember { mutableStateOf(0) }
+            val models: SessionModels = viewModel { SessionModels() }
+            val sessionGeneration = models.generation
             var pendingServerNotice by remember { mutableStateOf<String?>(null) }
             val themePreferences = remember { getSharedPreferences("appearance", MODE_PRIVATE) }
             var themeMode by remember {
@@ -98,16 +99,18 @@ class MainActivity : ComponentActivity() {
                 }.getOrDefault(ThemeMode.System))
             }
 
+            val factory = remember { SetupViewModel.Factory(repository, sessionStore, bootstrapRepository, rebindRepository, BuildConfig.DEBUG) }
+            val setupViewModel: SetupViewModel = key(sessionGeneration) {
+                viewModel(viewModelStoreOwner = models.setup, factory = factory)
+            }
+            val uiState by setupViewModel.uiState.collectAsStateWithLifecycle()
             TransferAssistantTheme(mode = themeMode) {
-              AppUpdateProvider(showEntry = sessionStore.load() == null) {
+              AppUpdateProvider {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
                     key(sessionGeneration) {
-                        val factory = remember(sessionGeneration) { SetupViewModel.Factory(repository, sessionStore, bootstrapRepository, rebindRepository, BuildConfig.DEBUG) }
-                        val setupViewModel: SetupViewModel = viewModel(key = "setup-$sessionGeneration", factory = factory)
-                        val uiState by setupViewModel.uiState.collectAsStateWithLifecycle()
                         AnimatedContent(
                             targetState = uiState.isReady,
                             transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -116,6 +119,7 @@ class MainActivity : ComponentActivity() {
                             if (isReady) {
                                 PairingContent(
                                     sessionStore = sessionStore,
+                                    models = models,
                                     themeMode = themeMode,
                                     appSettings = appSettings,
                                     downloadDestinationManager = downloadDestinationManager,
@@ -142,30 +146,30 @@ class MainActivity : ComponentActivity() {
                                             val claimed = repository.claim(address, setupToken)
                                             sessionStore.save(claimed)
                                             sessionStore.activeProfileId()?.let { sessionStore.renameProfile(it, name) }
-                                            sessionGeneration += 1
+                                            models.refresh()
                                         }
                                     },
                                     onSwitchServer = { profileId ->
                                         runCatching {
                                             val profileName = requireNotNull(sessionStore.profiles().firstOrNull { it.id == profileId }) { "服务器档案不存在。" }.name
                                             val candidate = requireNotNull(sessionStore.loadProfile(profileId)) { "服务器档案不存在。" }
-                                            validationRepository.list(candidate)
+                                            validationRepository.value.list(candidate)
                                             check(sessionStore.switchProfile(profileId)) { "无法切换服务器档案。" }
                                             pendingServerNotice = "已切换到 $profileName"
-                                            sessionGeneration += 1
+                                            models.refresh()
                                         }
                                     },
                                     onRenameServer = { profileId, name ->
                                         val renamed = sessionStore.renameProfile(profileId, name)
-                                        if (renamed) sessionGeneration += 1
+                                        if (renamed) models.refresh()
                                         renamed
                                     },
                                     onDeleteServer = { profileId ->
                                         val deleted = sessionStore.deleteProfile(profileId)
-                                        if (deleted) sessionGeneration += 1
+                                        if (deleted) models.refresh(profileId)
                                         deleted
                                     },
-                                    onSessionChanged = { sessionGeneration += 1 },
+                                    onSessionChanged = { models.refresh(sessionStore.activeProfileId()) },
                                 )
                             } else {
                                 SetupScreen(
@@ -247,6 +251,7 @@ data class IncomingShare(val id: Long, val text: String?, val files: List<Incomi
 @Composable
 private fun PairingContent(
     sessionStore: SessionStore,
+    models: SessionModels,
     themeMode: ThemeMode,
     appSettings: AppSettings,
     downloadDestinationManager: DownloadDestinationManager,
@@ -273,18 +278,18 @@ private fun PairingContent(
     val timelineFactory = remember { TimelineViewModel.Factory(timelineRepository, sessionStore, notifier, downloadDestinationManager) }
     val browserDevicesRepository = remember { NetworkBrowserDeviceRepository(allowCleartext = BuildConfig.DEBUG) }
     val browserDevicesFactory = remember { BrowserDevicesViewModel.Factory(browserDevicesRepository, sessionStore) }
-    val lanHttpClient = remember { OkHttpClient() }
-    val profileId = sessionStore.activeProfileId().orEmpty()
-    val pairingViewModel: PairingViewModel = viewModel(key = "pairing-$profileId", factory = pairingFactory)
-    val timelineViewModel: TimelineViewModel = viewModel(key = "timeline-$profileId", factory = timelineFactory)
-    val browserDevicesViewModel: BrowserDevicesViewModel = viewModel(key = "browser-devices-$profileId", factory = browserDevicesFactory)
+    val profileId = remember { sessionStore.activeProfileId().orEmpty() }
+    val profile = remember(profileId) { models.profile(profileId) }
+    val session = remember(profileId) { sessionStore.load() }
+    val pairingViewModel: PairingViewModel = viewModel(viewModelStoreOwner = profile, factory = pairingFactory)
+    val timelineViewModel: TimelineViewModel = viewModel(viewModelStoreOwner = profile, factory = timelineFactory)
+    val browserDevicesViewModel: BrowserDevicesViewModel = viewModel(viewModelStoreOwner = profile, factory = browserDevicesFactory)
     val pairingUiState by pairingViewModel.uiState.collectAsStateWithLifecycle()
     val timelineUiState by timelineViewModel.uiState.collectAsStateWithLifecycle()
     val browserDevicesUiState by browserDevicesViewModel.uiState.collectAsStateWithLifecycle()
-    val serverProfiles = sessionStore.profiles()
+    val serverProfiles = remember(profileId) { sessionStore.profiles() }
     val activeServerName = serverProfiles.firstOrNull { it.id == profileId }?.serverAddress?.let(::defaultProfileName) ?: "当前服务器"
     var lanOpen by rememberSaveable(profileId) { mutableStateOf(false) }
-    var lanGeneration by rememberSaveable(profileId) { mutableStateOf(0) }
 
     LifecycleStartEffect(timelineViewModel) {
         timelineViewModel.start()
@@ -296,18 +301,18 @@ private fun PairingContent(
 
     if (pairingUiState.screen == com.transdot.transferassistant.ui.PairingScreen.Home) {
         if (lanOpen) {
-            val lanFactory = remember(profileId, lanGeneration) {
+            val lanFactory = remember(profileId, session) {
                 object : ViewModelProvider.Factory {
                     @Suppress("UNCHECKED_CAST")
                     override fun <T : ViewModel> create(modelClass: Class<T>): T = createLanResources(
                         context = context.applicationContext,
-                        session = requireNotNull(sessionStore.load()) { "当前服务器会话不存在。" },
+                        session = requireNotNull(session) { "当前服务器会话不存在。" },
                         preferences = AppPreferences(context.applicationContext),
-                        httpClient = lanHttpClient,
+                        httpClient = OkHttpClient(),
                     ) as T
                 }
             }
-            val resources: LanResources = viewModel(key = "lan-$profileId-$lanGeneration", factory = lanFactory)
+            val resources: LanResources = viewModel(viewModelStoreOwner = profile.transfer, factory = lanFactory)
             val lanState by resources.model.uiState.collectAsStateWithLifecycle()
             val discovery by resources.signaling.discovery.collectAsStateWithLifecycle()
             LanTransferScreen(
@@ -323,12 +328,11 @@ private fun PairingContent(
                 onReconnect = resources.model::reconnect,
                 onClearError = resources.model::clearError,
                 onBack = {
-                    resources.close()
-                    lanGeneration += 1
+                    profile.endTransfer()
                     lanOpen = false
                 },
             )
-        } else CompositionLocalProvider(LocalHistorySession provides sessionStore.load(), LocalHistoryRevision provides timelineUiState.deviceListRevision) { TimelineScreen(
+        } else CompositionLocalProvider(LocalHistorySession provides session?.takeUnless { timelineUiState.credentialInvalid }, LocalHistoryRevision provides timelineUiState.deviceListRevision) { TimelineScreen(
             state = timelineUiState,
             browserDevicesState = browserDevicesUiState,
             ownDeviceId = pairingUiState.deviceId,

@@ -76,7 +76,7 @@ fun AppTopBar(
         Row(
             modifier = Modifier
                 .statusBarsPadding()
-                .heightIn(min = 72.dp)
+                .heightIn(min = 68.dp)
                 .padding(horizontal = AppSpacing.small),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -199,7 +199,7 @@ fun AppEmptyState(
 @Composable
 fun AppBrandMark(
     modifier: Modifier = Modifier,
-    label: String = "传输助手",
+    label: String = "TransDot",
 ) {
     Row(
         modifier = modifier,
@@ -211,9 +211,9 @@ fun AppBrandMark(
             color = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
         ) {
-            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_upload),
+                    painter = painterResource(R.drawable.ic_transfer_mark),
                     contentDescription = null,
                     modifier = Modifier.size(24.dp),
                 )

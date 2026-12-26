@@ -272,14 +272,14 @@ export function LanTransferPanel({
               }} />
             </label>
           </div>
-          <p className="lan-supporting">一次最多 20 个文件，单个不超过 2 GB。</p>
+          <p className="lan-supporting">每批最多 20 个文件，单个上限 2 GiB。</p>
           {selectionError && <p className="lan-selection-error" role="alert">{selectionError}</p>}
         </section>
 
         <section className="lan-section lan-queue" aria-labelledby="lan-queue-title">
           <div className="lan-queue-summary">
             <h2 id="lan-queue-title">传输记录</h2>
-            <span>{completed}/{peerState.items.length} 已完成</span>
+            {peerState.items.length > 0 && <span>{completed}/{peerState.items.length} 已完成</span>}
           </div>
           {peerState.items.length === 0 ? (
             <div className="lan-empty">

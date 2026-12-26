@@ -39,13 +39,14 @@ async function createMockReceiver() {
   const document = {readyState: 'complete',getElementById() {return null}}
   const environment = {
     window: page, location, document, WebSocket: FakeWebSocket,
-    URL, AbortController, console,
+    URL, AbortController, Uint8Array, console,
     setTimeout(callback) { retryCallback = callback; return 1 },
     clearTimeout() { retryCallback = null },
     setInterval(callback) { pollCallback = callback; return 1 },
     clearInterval() { pollCallback = null },
-    fetch: async path => {
+    fetch: async (path, init) => {
       if (!server.deviceId) return {ok:false, status:401}
+      if (path.startsWith('/api/v1/files/')) return server.download(path,init)
       if (path === '/api/v1/auth/session') {
         return {ok:true,json:async()=>({authenticated:true,device_id:server.deviceId})}
       }
@@ -84,6 +85,22 @@ test('the history view shares the receiver socket, including manual-only message
   assert.deepEqual(r.copies(), [])
   r.sockets[0].receive('device.revoked', {id:r.server.deviceId})
   assert.ok(r.events.some(e=>e.type==='invalid'))
+})
+
+test('unchanged calibration skips duplicate snapshots but repairs divergence after a live change', async () => {
+  const r = await createMockReceiver()
+  const snapshots = () => r.events.filter(e => e.type === 'snapshot').length
+  const initial = snapshots()
+  await r.poll()
+  assert.equal(snapshots(), initial)
+  r.sockets[0].receive('message.created', phoneText('gone'))
+  await r.poll()
+  assert.equal(snapshots(), initial + 1)
+  r.setLatestMessages([phoneText('new')])
+  await r.poll()
+  await r.poll()
+  assert.equal(snapshots(), initial + 2)
+  assert.deepEqual(r.copies().filter(x => x === 'new'), ['new'])
 })
 
 test('granting history never copies a newly visible older message',async()=>{
@@ -139,6 +156,36 @@ test('temporary images and unknown authorization modes do not reach native clipb
   r.sockets[0].receive('message.created', {...phoneText('unrecognized'), source_authorization_mode:'unknown'})
   await settle()
   assert.equal(r.calls.filter(x => x.name === 'clipboard_enabled').length, 0)
+})
+
+const photo = id => ({...phoneText(id),type:'image',file:{
+  status:'available',size_bytes:8,download_url:'/api/v1/files/'+id+'/download'
+}})
+test('an existing PNG takes the binary bridge with no canvas or base64 copy', async () => {
+  const r = await createMockReceiver()
+  const bytes = new Uint8Array([137,80,78,71,13,10,26,10])
+  r.server.download = async () => new Response(bytes, {headers:{'Content-Type':'image/png'}})
+  r.sockets[0].receive('message.created',photo('native'))
+  await settle()
+  await settle()
+  assert.deepEqual(r.calls.find(c=>c.name==='copy_image_png')?.args,bytes)
+})
+
+test('an expired photo aborts the outstanding fetch before any clipboard write', async () => {
+  const r = await createMockReceiver()
+  let request
+  r.server.download = (_path, init) => new Promise((_resolve,reject) => {
+    request=init.signal
+    request.addEventListener('abort',()=>reject(new Error('cancelled')),{once:true})
+  })
+  r.sockets[0].receive('message.created',photo('pending'))
+  await settle()
+  assert.equal(request?.aborted,false)
+  r.sockets[0].receive('file.expired',{message_id:'pending'})
+  await settle()
+  assert.equal(request.aborted,true)
+  assert.equal(r.calls.some(c=>c.name==='copy_image_png'),false)
+  assert.equal(r.events.some(e=>e.type==='copyError'),false)
 })
 
 test('only this receiver’s expiry stops the session and requires a new baseline', async () => {

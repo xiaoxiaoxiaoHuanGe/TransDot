@@ -1,10 +1,10 @@
-# TransDot Desktop 2.4.1
+# TransDot Desktop 2.5.0
 
-Windows 10/11 x64 客户端。常用功能放在一个窄窗口中。全局快捷键在同一窗口内切换到快发模式，保留草稿、登录和实时连接。
+Windows 10/11 x64 客户端。常用功能放在一个窄窗口中。全局快捷键在同一窗口内切换到快发模式，保留草稿、登录和实时连接。长列表只渲染当前可见区域及邻近的记录。
 
 ## 开始使用
 
-1. 从 [Windows 正式版](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.4.1) 下载安装包。升级前先在托盘完全退出旧版。
+1. 从 [Windows 正式版](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.0) 下载安装包。升级前完成传输并保存未发出的文字，再从托盘选「完全退出」，安装到原目录。
 2. 输入自己的 HTTPS 服务器地址，例如 `https://example.com:9004`。不需要填写路径。已配对的电脑会复用仍然有效的登录资料。
 3. 在 Android「添加浏览器」中扫描桌面二维码，或输入六位码。公用设备默认临时授权一小时，配合 Android 1.7.0 和新版服务端也可选两小时或三小时，自己的电脑可以选择长期信任。授权策略和历史权限由服务端管理。
 
@@ -17,7 +17,7 @@ Windows 10/11 x64 客户端。常用功能放在一个窄窗口中。全局快�
 | Ctrl + Alt + T（可更改） | 隐藏时打开快发窗并聚焦输入框，快发窗或主窗口已显示时直接收起并保留草稿。未授权时打开配对页 |
 | Enter / Shift + Enter | 发送文字 / 换行。快发成功且没有新草稿时收起 |
 | Esc | 优先关闭菜单、退出搜索或多选。收起快发窗时保留草稿，并尝试将焦点交还原来的应用 |
-| 空输入框按 ↓、记录上按 ↑ / ↓ | 选择记录。回到第一条再按 ↑ 可返回输入框 |
+| 空输入框按 ↓、记录上按 ↑ / ↓ | 选择记录。Home 和 End 跳至首尾，第一条再按 ↑ 可返回输入框 |
 | 记录上按 Enter / Ctrl + C | 复制文字、图片或文件名 |
 | Ctrl + F 或 Ctrl + K | 在主窗口搜索。输入关键词后按 Ctrl + Enter 复制首条匹配结果 |
 | 单击记录 / 右键 | 查看全文或图片 / 访问编辑、删除等操作 |
@@ -47,7 +47,7 @@ Windows 10/11 x64 客户端。常用功能放在一个窄窗口中。全局快�
 
 ## 桌面架构
 
-- `client/` 包含 Windows 界面。构建时将组件、图标、样式和接收器打进一个受 CSP 哈希保护的本地文档。只复用仓库内的传输协议、主题和文件工具，不加载 Web 首页或其布局。
+- `client/` 包含 Windows 界面。构建时将组件、图标、样式和接收器打进一个受 CSP 哈希保护的本地文档。复用仓库内的消息合并逻辑、传输协议、主题和文件工具，不加载 Web 首页或其布局。
 - `src-tauri/src/panel.rs` 在 WebView2 中只为配置站点下的精确路径 `/.transdot/panel` 提供内置文档。无需在服务器添加路由。API 和 WebSocket 直接连接原站点，沿用 HttpOnly Cookie。桌面端不读取凭据。
 - `src-tauri/src/inject.js` 同时为记录和剪贴板提供一个实时订阅，REST 负责补齐更新。切换模式不会另建连接。局域网传输使用自己的信令通道。
 - `ui/index.html` 是独立本地设置窗口。只有此窗口可改服务器、开机启动、自动复制和快捷键。远端来源、窗口标签和入口地址由原生端核对。
@@ -62,7 +62,7 @@ npm ci
 npm test
 npm run icons
 npm run client
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
 npm run build
 ```
 

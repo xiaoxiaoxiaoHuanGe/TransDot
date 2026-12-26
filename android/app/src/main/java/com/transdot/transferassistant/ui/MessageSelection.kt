@@ -38,7 +38,8 @@ internal data class MessageSelection(
     fun all(order: List<String>): MessageSelection =
         if (ids == order.toSet()) MessageSelection() else MessageSelection(order.toSet(), order.lastOrNull())
 
-    fun ordered(messages: List<TimelineMessage>) = messages.filter { it.id in ids }
+    fun ordered(messages: List<TimelineMessage>) =
+        if (ids.isEmpty()) emptyList() else messages.filter { it.id in ids }
 
     fun editable(messages: List<TimelineMessage>): TimelineMessage? =
         ids.singleOrNull()?.let { id -> messages.firstOrNull { it.id == id && it.type == "text" } }

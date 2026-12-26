@@ -59,6 +59,63 @@ class TimelineViewModelTest {
     }
 
     @Test
+    fun reconnectRespectsSnapshotMembershipWithoutRollingBackAnEdit() = runTest(dispatcher.scheduler) {
+        val old = message("note", "初始内容", "windows_browser").copy(revision = 1)
+        val newer = old.copy(textContent = "实时修改", revision = 3)
+        val repo = FakeTimelineRepository(old)
+        val vm = TimelineViewModel(repo, FakeSessionStore())
+        vm.start()
+        dispatcher.scheduler.advanceUntilIdle()
+        repo.emit(TimelineEvent.Updated(newer))
+        dispatcher.scheduler.advanceUntilIdle()
+        vm.stop()
+        repo.current = listOf(old)
+        vm.start()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf(newer), vm.uiState.value.messages)
+        vm.stop()
+        repo.current = emptyList()
+        vm.start()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertTrue(vm.uiState.value.messages.isEmpty())
+        vm.stop()
+    }
+
+    @Test
+    fun ordersNanosecondEventsAndOverlappingPagesWithoutLosingRevisions() {
+        fun at(id: String, time: String) = message(id, id, "android_master")
+            .copy(createdAt = "2026-08-10T10:00:${time}Z", revision = 2)
+        val first = at("z", "00")
+        val second = at("y", "00.000000001")
+        val third = at("x", "00.1")
+        val fourth = at("a", "00.100000001")
+        val ordered = listOf(first, second, third, fourth)
+        val merged = mergeTimeline(listOf(second, third), listOf(fourth, first, second.copy(revision = 1)))
+        assertEquals(ordered, merged)
+        assertEquals(ordered, mergeTimeline(listOf(first, third, fourth), listOf(second)))
+        assertTrue(merged === mergeTimeline(merged, listOf(second)))
+    }
+
+    @Test
+    fun lateCreationAndEditNeverReplaceANewerRevision() = runTest(dispatcher.scheduler) {
+        val latest = message("existing", "最新", "windows_browser").copy(revision = 4)
+        val repo = FakeTimelineRepository(latest)
+        val vm = TimelineViewModel(repo, FakeSessionStore())
+        vm.start()
+        dispatcher.scheduler.advanceUntilIdle()
+        val old = latest.copy(textContent = "旧版", revision = 1)
+        repo.emit(TimelineEvent.Created(old))
+        repo.emit(TimelineEvent.Updated(old))
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf(latest), vm.uiState.value.messages)
+        val newer = latest.copy(textContent = "最新修改", revision = 5)
+        repo.emit(TimelineEvent.Updated(newer))
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf(newer), vm.uiState.value.messages)
+        vm.stop()
+    }
+
+    @Test
     fun remoteRemovalDuringEditingKeepsOriginalDraftAndUnsavedChanges() = runTest(dispatcher.scheduler) {
         val first = message("msg-1", "原文", "windows_browser")
         val repo = FakeTimelineRepository(first)
@@ -172,6 +229,7 @@ class TimelineViewModelTest {
         dispatcher.scheduler.advanceUntilIdle()
 
         assertTrue(model.uiState.value.credentialInvalid)
+        assertTrue("An invalidated device must not display an old response", model.uiState.value.messages.isEmpty())
         assertEquals(TimelineConnectionState.Offline, model.uiState.value.connectionState)
         assertEquals(1, repository.listCalls)
     }

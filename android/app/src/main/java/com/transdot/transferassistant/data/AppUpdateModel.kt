@@ -32,8 +32,11 @@ class AppUpdateModel(application: Application) : AndroidViewModel(application) {
     var transferBusy: Boolean = false
     private val app = application
     private val prefs = app.getSharedPreferences("online_update", Context.MODE_PRIVATE)
-    private val downloads = app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-    private val http = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build()
+    private val downloads by lazy { app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager }
+    private val http by lazy {
+        OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build()
+    }
     private val state = MutableStateFlow(AppUpdateState())
     val uiState = state.asStateFlow()
     private var monitor: Job? = null
@@ -45,7 +48,7 @@ class AppUpdateModel(application: Application) : AndroidViewModel(application) {
         if (update != null) {
             state.value = AppUpdateState(update = update)
             if (prefs.getLong("download_id", -1) != -1L) observeDownload()
-        } else {
+        } else if (raw != null || prefs.contains("download_id")) {
             prefs.getLong("download_id", -1).takeIf { it != -1L }?.let { downloads.remove(it) }
             apk.delete(); prefs.edit().remove("manifest").remove("download_id").apply()
         }

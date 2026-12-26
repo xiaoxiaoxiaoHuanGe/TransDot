@@ -32,6 +32,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.unit.dp
 import com.transdot.transferassistant.data.BrowserDevice
 import com.transdot.transferassistant.data.browserLastSeenLabel
@@ -73,12 +76,13 @@ internal fun BrowserDevicesSheetContent(
     var historyTab by remember { mutableStateOf(false) }
 
     Column(
-        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = AppSpacing.extraLarge),
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+            .navigationBarsPadding().padding(horizontal = AppSpacing.extraLarge, vertical = AppSpacing.medium),
         verticalArrangement = Arrangement.spacedBy(AppSpacing.medium),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("已授权浏览器", style = MaterialTheme.typography.headlineSmall)
+                Text("已授权浏览器", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
                 Text(
                     "${state.devices.size} / ${state.maximumCount}",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -93,9 +97,22 @@ internal fun BrowserDevicesSheetContent(
             AppStatusPanel(StatusTone.Error, "设备操作失败", it)
             TextButton(onClick = onClearError) { Text("关闭提示") }
         }
-        Row {
-            TextButton(onClick = { historyTab = false }) { Text(if (!historyTab) "✓ 设备管理" else "设备管理") }
-            TextButton(onClick = { historyTab = true }) { Text(if (historyTab) "✓ 历史权限" else "历史权限") }
+        Row(
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.medium)
+                .padding(4.dp),
+        ) {
+            listOf("设备管理", "历史权限").forEachIndexed { index, title ->
+                val active = historyTab == (index == 1)
+                TextButton(
+                    onClick = { historyTab = index == 1 },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics { selected = active },
+                    shape = MaterialTheme.shapes.small,
+                    colors = ButtonDefaults.textButtonColors(
+                        containerColor = if (active) MaterialTheme.colorScheme.surface else androidx.compose.ui.graphics.Color.Transparent,
+                        contentColor = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                ) { Text(title) }
+            }
         }
         if (historyTab) Column(Modifier.weight(1f, fill = false).verticalScroll(androidx.compose.foundation.rememberScrollState())) { HistoryAccessSection() }
         else when {
@@ -181,7 +198,7 @@ private fun BrowserDeviceCard(
     onRename: () -> Unit,
     onRevoke: () -> Unit,
 ) {
-    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(
             Modifier.fillMaxWidth().padding(AppSpacing.medium),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.small),

@@ -50,6 +50,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.ui.text.intl.Locale as ComposeLocale
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -128,7 +129,7 @@ internal fun MessageBubble(
                     color = when {
                         highlighted -> colors.tertiaryContainer
                         own -> colors.primary
-                        else -> colors.surfaceContainerHigh
+                        else -> colors.surfaceContainer
                     },
                     contentColor = when {
                         highlighted -> colors.onTertiaryContainer
@@ -175,12 +176,12 @@ private fun FileCard(
     Surface(
         modifier = Modifier.widthIn(min = 280.dp, max = 340.dp).then(modifier),
         shape = messageShape(own),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .7f)),
     ) {
         Row(Modifier.padding(AppSpacing.medium), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(48.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(14.dp)),
+                Modifier.size(44.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -192,7 +193,7 @@ private fun FileCard(
             Column(Modifier.weight(1f).padding(horizontal = AppSpacing.medium)) {
                 Text(file.originalFilename, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "${formatBytes(file.sizeBytes)} · ${fileStatus(file)}",
+                    remember(file, ComposeLocale.current, TimeZone.getDefault().id) { "${formatBytes(file.sizeBytes)} · ${fileStatus(file)}" },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall,
                 )
@@ -358,8 +359,11 @@ private fun SelectionMark(selected: Boolean, modifier: Modifier = Modifier) {
 
 @Composable
 private fun MessageMeta(message: TimelineMessage, modifier: Modifier = Modifier) {
+    val timestamp = remember(message.createdAt, ComposeLocale.current, TimeZone.getDefault().id) {
+        formatMessageTime(message.createdAt)
+    }
     Text(
-        "${timelineSourceLabel(message.sourceDeviceType, message.sourceDeviceName)} · ${formatMessageTime(message.createdAt)}",
+        "${timelineSourceLabel(message.sourceDeviceType, message.sourceDeviceName)}  ·  $timestamp",
         modifier.padding(horizontal = AppSpacing.small, vertical = 3.dp),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -429,7 +433,7 @@ internal fun MessageComposer(
         mutableStateOf(TextFieldValue(draft, selection = TextRange(draft.length)))
     }
     val value = if (field.text == draft) field else TextFieldValue(draft, selection = TextRange(draft.length))
-    val byteCount = draft.toByteArray().size
+    val byteCount = remember(draft) { draft.toByteArray().size }
     val canSend = !sending && draft.isNotBlank() && byteCount <= MAX_TEXT_BYTES
 
     LaunchedEffect(editing?.id) {
@@ -443,7 +447,7 @@ internal fun MessageComposer(
         onSend()
         focusManager.clearFocus()
     }
-    Surface(tonalElevation = 3.dp) {
+    Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 1.dp) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = AppSpacing.medium, vertical = 9.dp)) {
             if (editing != null) {
                 Row(
@@ -491,14 +495,14 @@ internal fun MessageComposer(
                     readOnly = sending && editing != null,
                     minLines = 1,
                     maxLines = 5,
-                    placeholder = { Text("输入内容……") },
+                    placeholder = { Text("输入消息…") },
                     keyboardOptions = KeyboardOptions(imeAction = if (editing != null) ImeAction.Done else ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { submit() }, onDone = { submit() }),
                     isError = byteCount > MAX_TEXT_BYTES,
-                    shape = RoundedCornerShape(13.dp),
+                    shape = RoundedCornerShape(20.dp),
                     colors = TextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                         disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         focusedIndicatorColor = Color.Transparent,
                         unfocusedIndicatorColor = Color.Transparent,
@@ -555,6 +559,12 @@ private fun formatBytes(bytes: Long) = when {
     else -> String.format(Locale.getDefault(), "%.1f MB", bytes / 1024.0 / 1024.0)
 }
 
-private fun fileStatus(file: FileAttachment) = if (file.status == "available") "可下载" else "已过期"
+internal fun fileStatus(file: FileAttachment): String = when (file.status) {
+    "available" -> file.expiresAt?.takeIf { it.isNotBlank() }?.let { "${formatMessageTime(it)} 到期" } ?: "可下载"
+    "uploading" -> "上传中"
+    "failed" -> "上传失败"
+    "deleted" -> "已删除"
+    else -> "已过期"
+}
 
 private const val MAX_TEXT_BYTES = 100 * 1024

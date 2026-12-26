@@ -325,6 +325,43 @@ test('quick records scroll beyond three, right click copies or shows full text w
   assert.equal(actions.includes('hide'), false)
 })
 
+test('large quick histories mount a bounded window without losing keyboard access to either end', async () => {
+  await mount()
+  await mode(true)
+  const items = Array.from({length: 60}, (_, i) => ({
+    ...messages[0], id: 'entry'+i, text_content: '正文'+i, created_at: new Date(1700000000000+i).toISOString(),
+  }))
+  await act(async () => emit('snapshot', {messages:items}))
+  assert.ok(host.querySelectorAll('[data-record]').length < 40)
+  await key('ArrowDown')
+  assert.equal(document.activeElement?.getAttribute('data-record'), 'entry59')
+  await key('End', {}, document.activeElement!)
+  assert.equal(document.activeElement?.getAttribute('data-record'), 'entry0')
+  await key('Home', {}, document.activeElement!)
+  assert.equal(document.activeElement?.getAttribute('data-record'), 'entry59')
+  await key('ArrowUp', {}, document.activeElement!)
+  assert.ok(document.activeElement === input())
+})
+
+test('an older snapshot cannot roll back an edit and a missing record is removed', async () => {
+  await mount()
+  await act(async () => emit('message.updated', { ...messages[0], revision:4, text_content:'保留最新编辑' }))
+  await act(async () => emit('snapshot', { messages:[messages[0]] }))
+  assert.match(host.textContent!,/保留最新编辑/)
+  assert.equal(host.querySelector('[data-record="b"]'),null)
+})
+
+test('ignores older revisions in live edits and applies the next newer one', async () => {
+  await mount()
+  const update = async (revision: number) => act(async () =>
+    emit('message.updated', { ...messages[0], revision, text_content: '版本' + revision }))
+  await update(5)
+  await update(3)
+  assert.match(host.textContent!, /版本5/)
+  await update(6)
+  assert.match(host.textContent!, /版本6/)
+})
+
 test('manual quick copy stays open, even with automatic copying disabled', async () => {
   panel.copyEnabled = false
   await mount()

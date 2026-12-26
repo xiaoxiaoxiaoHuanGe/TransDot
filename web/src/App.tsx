@@ -1,12 +1,14 @@
+import { TimelineFeed } from './TimelineFeed'
+import { fileExtension, formatBytes, type TimelineMessage } from './messages'
 import { ThemeSwitch } from './ThemeSwitch'
-import { prepareUpload } from './uploadBody'
-import { ActionMenu, CopyButton, Glyph, SearchExcerpt } from './TimelineTools'
-import { ChangeEvent, ClipboardEvent, DragEvent, FormEvent, Fragment, KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { QRCodeSVG } from 'qrcode.react'
+import { mergeTimeline as mergeMessages, orderTimeline, reconcilePage, replaceRevision } from './timeline'
+import { ApiError, request, isAbort, httpStatusTooManyRequests } from './api'
+import { useUploads, type PendingUpload } from './useUploads'
+import { ActionMenu, Glyph, SearchExcerpt, TrashIcon } from './TimelineTools'
+import { lazy, memo, Suspense, DragEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { LanTransferView } from './lan/LanTransferView'
-import { instanceHostLabel, pairingTransportGuidance, parseRetryAfterSeconds, unauthenticatedFlow } from './pairingPolicy'
+import { instanceHostLabel, pairingTransportGuidance, unauthenticatedFlow } from './pairingPolicy'
 import { RebindStatus, rebindScreenForStatus } from './rebindPolicy'
-import { fileFingerprint, partitionRepeatedFiles } from './transferTools'
 import { downloadFilesInBrowser } from './browserDownloads'
 import {
   defaultBrowserDeviceName,
@@ -18,6 +20,23 @@ import {
   pairingFailureMessage,
   sourceDeviceLabel,
 } from './deviceManagement'
+
+const QRCode = lazy(async () => {
+  try {
+    const { QRCodeSVG } = await import('qrcode.react')
+    return { default: ({ value }: { value: string }) => (
+      <QRCodeSVG value={value} size={232} level="M" marginSize={2} bgColor="#ffffff" fgColor="#14171c" />
+    ) }
+  } catch {
+    return { default: () => <button type="button" className="batch-action" onClick={() => window.location.reload()}>重新加载二维码</button> }
+  }
+})
+
+const PairingCode = memo(function PairingCode({ value }: { value: string }) {
+  return <Suspense fallback={<span role="status" className="spinner" aria-label="正在生成二维码" />}>
+    <QRCode value={value} />
+  </Suspense>
+})
 
 type PairingStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'consumed'
 type ScreenState = 'loading' | 'bootstrap' | 'pairing' | 'rebind' | 'paired' | 'rejected' | 'expired' | 'replaced' | 'insecure' | 'error'
@@ -63,64 +82,6 @@ type AuthSession = {
   authorization_expires_at?: string | null
 }
 
-type TimelineMessage = {
-  shared_history?: boolean
-  revision?: number
-  edited_at?: string
-  id: string
-  type: 'text' | 'image' | 'file'
-  batch_id: string | null
-  source_device_id: string
-  source_device_type: 'android_master' | 'windows_browser'
-  source_device_name?: string
-  text_content: string | null
-  created_at: string
-  metadata_expires_at: string | null
-  file?: FileAttachment
-}
-
-type FileAttachment = {
-  id: string
-  original_filename: string
-  mime_type: string
-  size_bytes: number
-  status: 'uploading' | 'available' | 'expired' | 'failed' | 'deleted'
-  expires_at: string | null
-  expired_reason?: 'ttl' | 'capacity'
-  download_url: string
-  thumbnail_url?: string
-}
-
-type UploadTicket = {
-  file_id: string
-  upload_id: string
-  filename: string
-  mime_type: string
-  size_bytes: number
-  kind: 'image' | 'file'
-  upload_url: string
-  upload_format?: 'multipart'
-  thumbnail_upload_url?: string
-}
-
-type UploadBatch = {
-  id: string
-  status: string
-  total_bytes: number
-  reserved_bytes: number
-  expires_at: string
-  uploads: UploadTicket[]
-}
-
-type PendingUpload = {
-  id: string
-  file: File
-  ticket: UploadTicket
-  progress: number
-  status: 'preparing' | 'uploading' | 'failed' | 'complete'
-  error?: string
-}
-
 type MessagePage = {
   messages: TimelineMessage[]
   next_before?: string
@@ -133,65 +94,8 @@ type RealtimeEnvelope = {
   data: unknown
 }
 
-type ErrorEnvelope = {
-  error?: {
-    code?: string
-    message?: string
-  }
-}
-
-class ApiError extends Error {
-  status: number
-  code?: string
-  retryAfterSeconds?: number
-
-  constructor(message: string, status: number, code?: string, retryAfterSeconds?: number) {
-    super(message)
-    this.name = 'ApiError'
-    this.status = status
-    this.code = code
-    this.retryAfterSeconds = retryAfterSeconds
-  }
-}
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    cache: 'no-store',
-    credentials: 'same-origin',
-    headers: {
-      Accept: 'application/json',
-      ...init?.headers,
-    },
-  })
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({})) as ErrorEnvelope
-    const retryAfterSeconds = response.status === httpStatusTooManyRequests
-      ? parseRetryAfterSeconds(response.headers.get('Retry-After'))
-      : undefined
-    throw new ApiError(body.error?.message || `请求失败（HTTP ${response.status}）`, response.status, body.error?.code, retryAfterSeconds)
-  }
-  if (response.status === 204) return undefined as T
-  return response.json() as Promise<T>
-}
-
-const httpStatusTooManyRequests = 429
-
-function isAbort(error: unknown) {
-  return error instanceof DOMException && error.name === 'AbortError'
-}
-
 function formatPairingCode(code: string) {
   return `${code.slice(0, 3)} ${code.slice(3)}`
-}
-
-function mergeMessages(current: TimelineMessage[], incoming: TimelineMessage[]) {
-  const byID = new Map(current.map((message) => [message.id, message]))
-  for (const message of incoming) byID.set(message.id, message)
-  return Array.from(byID.values()).sort((left, right) => {
-    const timeDifference = new Date(left.created_at).getTime() - new Date(right.created_at).getTime()
-    return timeDifference || left.id.localeCompare(right.id)
-  })
 }
 
 function isTimelineMessage(value: unknown): value is TimelineMessage {
@@ -200,66 +104,6 @@ function isTimelineMessage(value: unknown): value is TimelineMessage {
   return typeof candidate.id === 'string'
     && typeof candidate.created_at === 'string'
     && (candidate.type === 'text' || candidate.type === 'image' || candidate.type === 'file')
-}
-
-function uploadBinary<T>(path: string, body: Blob, contentType: string, onProgress?: (progress: number) => void, format?: UploadTicket['upload_format']): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest()
-    xhr.open('PUT', path)
-    xhr.responseType = 'json'
-    xhr.withCredentials = true
-    xhr.setRequestHeader('Accept', 'application/json')
-    const payload = prepareUpload(body, contentType, format, (key, value) => xhr.setRequestHeader(key, value))
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) onProgress?.(Math.round((event.loaded / event.total) * 100))
-    }
-    xhr.onerror = () => reject(new ApiError('网络连接中断。', 0, 'NETWORK_ERROR'))
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve(xhr.response as T)
-        return
-      }
-      const envelope = (xhr.response || {}) as ErrorEnvelope
-      const fallback = xhr.status === 403 ? '上传被拒绝（403），请检查服务器的文件上传策略。' : `上传失败（HTTP ${xhr.status}）`
-      reject(new ApiError(envelope.error?.message || fallback, xhr.status, envelope.error?.code))
-    }
-    xhr.send(payload)
-  })
-}
-
-async function createThumbnail(file: File): Promise<Blob> {
-  const bitmap = await createImageBitmap(file)
-  try {
-    const scale = Math.min(1, 720 / Math.max(bitmap.width, bitmap.height))
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale))
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale))
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('当前浏览器无法生成图片缩略图。')
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-    const thumbnail = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', .84))
-    if (!thumbnail) throw new Error('图片缩略图生成失败。')
-    return thumbnail
-  } finally {
-    bitmap.close()
-  }
-}
-
-function uploadErrorMessage(error: unknown) {
-  if (!(error instanceof ApiError)) return error instanceof Error ? error.message : '上传失败。'
-  const localized: Record<string, string> = {
-    FILE_TOO_LARGE: '单个文件不能超过 300 MB。',
-    BATCH_TOO_LARGE: '单批文件不能超过 500 MB。',
-    TOO_MANY_FILES: '一次最多选择 20 个文件。',
-    INSUFFICIENT_STORAGE: '服务器文件池已满。已有文件会保留到期，请删除不需要的内容或联系管理员扩容。',
-    UPLOAD_EXPIRED: '上传会话已过期，请重新选择文件。',
-    UPLOAD_INCOMPLETE: '文件上传不完整，请重试。',
-  }
-  return error.code && localized[error.code] ? localized[error.code] : error.message
-}
-
-function isPreviewableImage(file: File) {
-  return ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'].includes(file.type.toLowerCase())
 }
 
 function initialBrowserDeviceName() {
@@ -503,19 +347,28 @@ function App() {
   useEffect(() => {
     if (screen !== 'rebind' || !rebindSession) return
     const controller = new AbortController()
+    const interval = Math.max(1, rebindSession.poll_interval_seconds) * 1000
+    let timer = 0
     const poll = async () => {
       try {
-        const result = await request<{ status: RebindStatus }>(`/api/v1/rebind/sessions/${encodeURIComponent(rebindSession.session_id)}/status`, { signal: controller.signal })
+        const result = await request<{ status: RebindStatus }>(`/api/v1/rebind/sessions/${encodeURIComponent(rebindSession.session_id)}/status`, {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+        })
+        if (controller.signal.aborted) return
         const next = rebindScreenForStatus(result.status)
-        if (next === 'paired') { setRebindSession(null); await enterTimeline(controller.signal) }
-        else if (next === 'expired') setScreen('expired')
+        if (next === 'paired') {
+          await enterTimeline(controller.signal)
+          setRebindSession(null)
+        } else if (next === 'expired') setScreen('expired')
+        else timer = window.setTimeout(poll, interval)
       } catch (error) {
-        if (!isAbort(error)) { setErrorMessage(error instanceof Error ? error.message : '无法查询手机重绑定状态。'); setScreen('error') }
+        if (controller.signal.aborted) return
+        setErrorMessage(error instanceof Error ? error.message : '无法查询手机重绑定状态。')
+        setScreen('error')
       }
     }
-    const timer = window.setInterval(() => void poll(), Math.max(1, rebindSession.poll_interval_seconds) * 1000)
     void poll()
-    return () => { controller.abort(); window.clearInterval(timer) }
+    return () => { controller.abort(); window.clearTimeout(timer) }
   }, [enterTimeline, rebindSession, screen])
 
   useEffect(() => {
@@ -607,7 +460,6 @@ function App() {
       </main>
 
       <footer>
-        <span>Private · Self-hosted</span>
         <ThemeSwitch />
       </footer>
     </div>
@@ -643,13 +495,18 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     catch (error) { setErrorMessage(error instanceof Error ? error.message : '申请失败，请重试') }
     finally { setHistoryBusy(false) }
   }
-  const beginEdit = (message: TimelineMessage) => { if (!editing) savedDraft.current = draft; setEditing(message); setDraft(message.text_content || '') }
   const cancelEdit = () => { setEditing(null); setDraft(savedDraft.current) }
-  const toggleSelection = (id: string) => setSelectedIDs((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next })
+  const toggleSelection = useCallback((id: string) => setSelectedIDs(current => {
+    const next = new Set(current)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  }), [])
   const [messages, setMessages] = useState<TimelineMessage[]>([])
   const [nextBefore, setNextBefore] = useState('')
   const [draft, setDraft] = useState('')
   const [initialLoading, setInitialLoading] = useState(true)
+  const [initialFailure, setInitialFailure] = useState('')
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [sending, setSending] = useState(false)
   const [connection, setConnection] = useState<ConnectionState>('connecting')
@@ -673,8 +530,6 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   const searchRevision = useRef(0)
   const searchToggle = useRef<HTMLButtonElement>(null)
   const composerInput = useRef<HTMLTextAreaElement>(null)
-  const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([])
-  const [pasteDuplicates, setPasteDuplicates] = useState<{ fresh: File[], repeated: File[] } | null>(null)
   const [downloadSelectionOpen, setDownloadSelectionOpen] = useState(false)
   const [selectedDownloadIDs, setSelectedDownloadIDs] = useState<Set<string>>(new Set())
   const [batchDownloading, setBatchDownloading] = useState(false)
@@ -693,7 +548,6 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   const knownMessageIDsRef = useRef<Set<string>>(new Set())
   const initialSyncCompleteRef = useRef(false)
   const scrollRequestIDRef = useRef(0)
-  const uploadedFileFingerprintCountsRef = useRef<Map<string, number>>(new Map())
   const batchDownloadAbortRef = useRef<AbortController | null>(null)
   const accessEpoch = useRef(0)
   const historyAllowed = useRef<boolean | null>(null)
@@ -706,6 +560,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     historyAllowed.current = access.allowed
     if (!changed) return false
     accessEpoch.current += 1
+    batchDownloadAbortRef.current?.abort()
     bufferedEventsRef.current = []
     knownMessageIDsRef.current = new Set()
     setMessages([]); setNextBefore(''); setSearchResults([]); setViewer(null)
@@ -716,7 +571,12 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   }, [])
 
   useEffect(() => {
-    setSelectedIDs((current) => new Set([...current].filter((id) => messages.some((message) => message.id === id))))
+    setSelectedIDs((current) => {
+      if (!current.size) return current
+      const present = new Set(messages.map(message => message.id))
+      const kept = new Set([...current].filter(id => present.has(id)))
+      return kept.size === current.size ? current : kept
+    })
   }, [messages])
 
   // A gallery holds the initially opened batch, but its files and permissions
@@ -769,7 +629,10 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   const active = useRef(true)
   useEffect(() => {
     active.current = true
-    return () => { active.current = false }
+    return () => {
+      active.current = false
+      batchDownloadAbortRef.current?.abort()
+    }
   }, [])
 
   const handleAuthError = useCallback((error: unknown) => {
@@ -821,7 +684,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
       setMessages(current => mergeMessages(current, [shared]))
     } else if (event.type === 'message.updated' && isTimelineMessage(event.data)) {
       const changed = event.data
-      setMessages((current) => current.map((message) => message.id === changed.id ? { ...changed, shared_history: message.shared_history } : message))
+      setMessages(current => replaceRevision(current, changed))
       setSearchResults([])
     } else if (event.type === 'history.changed') {
       const access = event.data as HistoryAccess
@@ -831,7 +694,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
           void request<MessagePage>('/api/v1/messages?limit=50').then((page) => {
             if (epoch !== accessEpoch.current) return
             knownMessageIDsRef.current = new Set(page.messages.map((message) => message.id))
-            setMessages(page.messages); setNextBefore(page.next_before || '')
+            setMessages(orderTimeline(page.messages)); setNextBefore(page.next_before || '')
           }).catch(() => setErrorMessage('历史权限已变化，请重新加载时间线'))
         }
       }
@@ -875,20 +738,36 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     synchronizingRef.current = true
     bufferedEventsRef.current = []
     try {
-      await request<HistoryAccess>('/api/v1/history', { signal }).then(reconcileHistory).catch(error => {
-        if (error instanceof ApiError && error.status === 401) throw error
-      })
-      if (signal?.aborted) return
+      const started = accessEpoch.current
+      const [access, initial] = await Promise.all([
+        request<HistoryAccess>('/api/v1/history', { signal }).catch(error => {
+          if (error instanceof ApiError && error.status === 401) throw error
+          return null // Older servers may not expose history controls.
+        }),
+        request<MessagePage>('/api/v1/messages?limit=50', { signal }).then(
+          page => ({ page }),
+          error => {
+            // A transient page error must not mask a later credential rejection.
+            if (error instanceof ApiError && error.status === 401) throw error
+            return { error }
+          },
+        ),
+      ])
+      if (started !== accessEpoch.current || signal?.aborted) return
+      const changed = access && reconcileHistory(access)
       const epoch = accessEpoch.current
-      const page = await request<MessagePage>('/api/v1/messages?limit=50', { signal })
+      // When rights change, only trust a page taken after that change.
+      if ('error' in initial) throw initial.error
+      const page = changed ? await request<MessagePage>('/api/v1/messages?limit=50', { signal }) : initial.page
       if (epoch !== accessEpoch.current || signal?.aborted) return
       const firstSync = !initialSyncCompleteRef.current
       const newMessages = page.messages.filter((message) => !knownMessageIDsRef.current.has(message.id))
       knownMessageIDsRef.current = new Set(page.messages.map((message) => message.id))
-      setMessages(page.messages)
+      setMessages(current => reconcilePage(current, page.messages))
       setInContext(false)
       setNextBefore(page.next_before || '')
       setErrorMessage('')
+      setInitialFailure('')
       initialSyncCompleteRef.current = true
       if (firstSync) {
         requestScrollToBottom('auto')
@@ -900,7 +779,9 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
       }
     } catch (error) {
       if (signal?.aborted || isAbort(error) || handleAuthError(error)) return
-      setErrorMessage(error instanceof Error ? error.message : '无法加载时间线。')
+      const reason = error instanceof Error ? error.message : '暂时无法连接服务器。'
+      if (initialSyncCompleteRef.current) setErrorMessage(reason)
+      else setInitialFailure(reason)
     } finally {
       synchronizingRef.current = false
       if (signal?.aborted) return
@@ -1020,7 +901,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
       const page = await request<MessagePage>(`/api/v1/messages?limit=50&before=${encodeURIComponent(nextBefore)}`)
       if (epoch !== accessEpoch.current) return
       page.messages.forEach((message) => knownMessageIDsRef.current.add(message.id))
-      setMessages((current) => mergeMessages(page.messages, current))
+      setMessages((current) => mergeMessages(current, page.messages))
       setNextBefore(page.next_before || '')
     } catch (error) {
       if (!handleAuthError(error)) setErrorMessage(error instanceof Error ? error.message : '无法加载更早消息。')
@@ -1030,8 +911,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   }
 
   const sendMessage = async () => {
-    const byteLength = new TextEncoder().encode(draft).length
-    if (!draft.trim() || sending || byteLength > 100 * 1024) return
+    if (!draft.trim() || sending || draftBytes > 100 * 1024) return
     const epoch = accessEpoch.current
     setSending(true)
     if (!editing) setDraft('')
@@ -1044,7 +924,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
       })
       if (epoch !== accessEpoch.current) return
       if (editing) {
-        setMessages((current) => current.map((message) => message.id === created.id ? created : message))
+        setMessages(current => replaceRevision(current, created))
         setSearchResults([])
         setEditing(null)
         setDraft(savedDraft.current)
@@ -1122,7 +1002,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     }
   }
 
-  const copyMessages = async (targets: TimelineMessage[]) => {
+  const copyMessages = useCallback(async (targets: TimelineMessage[]) => {
     const value = targets
       .map((message) => message.type === 'text' ? message.text_content || '' : message.file?.original_filename)
       .filter((item): item is string => Boolean(item))
@@ -1136,7 +1016,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
       setErrorMessage('复制失败，请检查浏览器剪贴板权限。')
       return false
     }
-  }
+  }, [])
 
   const submitSearch = async (event: FormEvent) => {
     event.preventDefault()
@@ -1165,7 +1045,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
       )
       if (epoch !== accessEpoch.current) return
       knownMessageIDsRef.current = new Set(response.messages.map((message) => message.id))
-      setMessages(response.messages)
+      setMessages(current => reconcilePage(current, response.messages))
       setInContext(true)
       setNextBefore('')
       setHighlightedID(response.target_message_id)
@@ -1187,7 +1067,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     }
   }, [highlightedID])
 
-  const draftBytes = new TextEncoder().encode(draft).length
+  const draftBytes = useMemo(() => new TextEncoder().encode(draft).length, [draft])
 
   const saveDeviceName = async (event: FormEvent) => {
     event.preventDefault()
@@ -1218,112 +1098,8 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     }
   }
 
-  const updatePending = useCallback((id: string, update: Partial<PendingUpload>) => {
-    setPendingUploads((current) => current.map((item) => item.id === id ? { ...item, ...update } : item))
-  }, [])
-
-  const registerFileFingerprint = useCallback((file: File) => {
-    const fingerprint = fileFingerprint(file)
-    const counts = uploadedFileFingerprintCountsRef.current
-    counts.set(fingerprint, (counts.get(fingerprint) || 0) + 1)
-  }, [])
-
-  const unregisterFileFingerprint = useCallback((file: File) => {
-    const fingerprint = fileFingerprint(file)
-    const counts = uploadedFileFingerprintCountsRef.current
-    const nextCount = (counts.get(fingerprint) || 0) - 1
-    if (nextCount <= 0) counts.delete(fingerprint)
-    else counts.set(fingerprint, nextCount)
-  }, [])
-
-  const performUpload = useCallback(async (pending: PendingUpload) => {
-    if (pending.status === 'failed') registerFileFingerprint(pending.file)
-    updatePending(pending.id, { status: 'preparing', progress: 0, error: undefined })
-    try {
-      if (pending.ticket.kind === 'image' && pending.ticket.thumbnail_upload_url) {
-        const thumbnail = await createThumbnail(pending.file)
-        await uploadBinary<void>(pending.ticket.thumbnail_upload_url, thumbnail, 'image/jpeg')
-      }
-      updatePending(pending.id, { status: 'uploading' })
-      const created = await uploadBinary<TimelineMessage>(
-        pending.ticket.upload_url,
-        pending.file,
-        pending.file.type || 'application/octet-stream',
-        (progress) => updatePending(pending.id, { progress }),
-        pending.ticket.upload_format,
-      )
-      acceptCreatedMessage(created)
-      updatePending(pending.id, { status: 'complete', progress: 100 })
-      window.setTimeout(() => setPendingUploads((current) => current.filter((item) => item.id !== pending.id)), 650)
-    } catch (error) {
-      unregisterFileFingerprint(pending.file)
-      if (handleAuthError(error)) return
-      updatePending(pending.id, { status: 'failed', error: uploadErrorMessage(error) })
-    }
-  }, [acceptCreatedMessage, handleAuthError, registerFileFingerprint, unregisterFileFingerprint, updatePending])
-
-  const uploadSelectedFiles = useCallback(async (selected: File[]) => {
-    const files = selected.filter((file) => file.size >= 0).slice(0, 21)
-    if (files.length === 0) return
-    if (files.length > 20) {
-      setErrorMessage('一次最多选择 20 个文件。')
-      return
-    }
-    if (files.some((file) => file.size > 300 * 1024 * 1024)) {
-      setErrorMessage('单个文件不能超过 300 MB。')
-      return
-    }
-    if (files.reduce((total, file) => total + file.size, 0) > 500 * 1024 * 1024) {
-      setErrorMessage('单批文件不能超过 500 MB。')
-      return
-    }
-    setErrorMessage('')
-    files.forEach(registerFileFingerprint)
-    try {
-      const batch = await request<UploadBatch>('/api/v1/upload-batches', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({
-          items: files.map((file) => ({
-            filename: file.name,
-            mime_type: file.type || 'application/octet-stream',
-            size_bytes: file.size,
-            kind: isPreviewableImage(file) ? 'image' : 'file',
-          })),
-        }),
-      })
-      const pending = batch.uploads.map((ticket, index): PendingUpload => ({
-        id: ticket.upload_id, file: files[index], ticket, progress: 0, status: 'preparing',
-      }))
-      setPendingUploads((current) => [...current, ...pending])
-      for (const item of pending) await performUpload(item)
-    } catch (error) {
-      files.forEach(unregisterFileFingerprint)
-      if (!handleAuthError(error)) setErrorMessage(uploadErrorMessage(error))
-    }
-  }, [handleAuthError, performUpload, registerFileFingerprint, unregisterFileFingerprint])
-
-  const handleFileInput = (event: ChangeEvent<HTMLInputElement>) => {
-    const selected = Array.from(event.target.files || [])
-    event.target.value = ''
-    void uploadSelectedFiles(selected)
-  }
-
-  const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    const itemFiles = Array.from(event.clipboardData.items)
-      .filter((item) => item.kind === 'file')
-      .map((item) => item.getAsFile())
-      .filter((file): file is File => file !== null)
-    const candidates = itemFiles.length > 0 ? itemFiles : Array.from(event.clipboardData.files)
-    const partition = partitionRepeatedFiles(candidates, new Set(uploadedFileFingerprintCountsRef.current.keys()))
-    if (partition.fresh.length === 0 && partition.repeated.length === 0) return
-    event.preventDefault()
-    if (partition.repeated.length > 0) {
-      setPasteDuplicates(partition)
-      return
-    }
-    void uploadSelectedFiles(partition.fresh)
-  }
+  const { pendingUploads, performUpload, uploadSelectedFiles, handlePaste, handleFileInput,
+    pasteDuplicates, setPasteDuplicates } = useUploads(acceptCreatedMessage, handleAuthError, setErrorMessage)
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault()
@@ -1338,8 +1114,9 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   )
 
   useEffect(() => {
-    const availableIDs = new Set(downloadableMessages.map((message) => message.id))
     setSelectedDownloadIDs((current) => {
+      if (!current.size) return current
+      const availableIDs = new Set(downloadableMessages.map((message) => message.id))
       const retained = new Set(Array.from(current).filter((id) => availableIDs.has(id)))
       return retained.size === current.size ? current : retained
     })
@@ -1384,7 +1161,12 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     }
   }, [downloadableMessages, selectedDownloadIDs])
 
-  const groupedMessages = useMemo(() => groupTimelineMessages(messages), [messages])
+  const beginEdit = useCallback((message: TimelineMessage) => {
+    if (!editingRef.current) savedDraft.current = composerInput.current?.value ?? ''
+    setEditing(message)
+    setDraft(message.text_content || '')
+    composerInput.current?.focus()
+  }, [])
 
   useLayoutEffect(() => {
     const input = composerInput.current
@@ -1493,60 +1275,32 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
           )}
           {initialLoading ? (
             <div className="timeline-placeholder"><span className="spinner" /><p>正在同步时间线</p></div>
+          ) : initialFailure && !messages.length && !pendingUploads.length ? (
+            <div className="timeline-placeholder timeline-placeholder--empty" role="alert">
+              <span className="empty-mark"><Glyph name="chat" /></span>
+              <h2>未能加载消息</h2>
+              <p>{initialFailure}</p>
+              <button className="primary-button" type="button" aria-label="重新加载消息" onClick={() => {
+                if (synchronizingRef.current) return
+                setInitialLoading(true)
+                void loadLatest()
+              }}>重试</button>
+            </div>
           ) : messages.length === 0 && pendingUploads.length === 0 ? (
             <div className="timeline-placeholder timeline-placeholder--empty">
-              <span className="empty-mark"><Glyph name="chat" /></span>
+              <span className="empty-mark"><LanTransferIcon /></span>
               <h2>发送第一条消息</h2>
-              <p>在下方输入文字，或将图片和文件拖到这里。</p>
+              <p>输入文字，或拖入图片和文件。</p>
             </div>
           ) : (
             <div className="message-stack">
-              {groupedMessages.map((group, index) => {
-                const message = group.messages[0]
-                const own = message.source_device_id === authSession.device_id
-                const date = new Date(message.created_at)
-                const startsDay = !index || date.toDateString() !== new Date(groupedMessages[index - 1].messages[0].created_at).toDateString()
-                return (
-                  <Fragment key={group.key}>
-                  {startsDay && <div className="day-divider"><time dateTime={message.created_at}>{dayLabel(date)}</time></div>}
-                  <article
-                    id={`message-${group.messages.find(item => highlightedID === item.id)?.id ?? message.id}`}
-                    className={`message-row ${message.type === 'text' ? 'message-row--text' : ''} ${group.kind === 'images' ? 'message-row--images' : ''} ${own ? 'message-row--own' : ''} ${group.messages.some((item) => highlightedID === item.id) ? 'message-row--highlighted' : ''}`}
-                  >
-                    <div className="message-meta">
-                      <Glyph name={message.source_device_type === 'android_master' ? 'phone' : 'device'} />
-                      <span>{sourceDeviceLabel(message, authSession.device_id)}</span>
-                      <time dateTime={message.created_at} title={date.toLocaleString('zh-CN')}>{timeOfDay.format(date)}{message.edited_at ? " · 已编辑" : ""}</time>
-                    </div>
-                    <div className="message-body-line">
-                      {selecting && <div className="message-selection" role="group" aria-label="选择消息">{group.messages.map((item) => <label key={item.id}><input type="checkbox" checked={selectedIDs.has(item.id)} onChange={() => toggleSelection(item.id)} /><span className="visually-hidden">{item.file?.original_filename || item.text_content?.slice(0, 30) || "选择这条消息"}</span></label>)}</div>}
-                      {!downloadSelectionOpen && !selecting && (
-                        <MessageActions
-                          onCopy={() => copyMessages(group.messages)}
-                          onDelete={group.messages.some(m => m.shared_history) ? undefined : () => setDeleteTargets(group.messages)}
-                          onEdit={!message.shared_history && message.type === 'text' && editSupported && !sending ? () => { beginEdit(message); composerInput.current?.focus() } : undefined}
-                          copyLabel={group.messages.length > 1 ? '复制这组文件名' : message.type === 'text' ? '复制消息' : '复制文件名'}
-                          deleteLabel={group.messages.length > 1 ? '删除这组消息' : '删除消息'}
-                        />
-                      )}
-                      {group.kind === 'images' ? (
-                        <ImageGrid
-                          messages={group.messages}
-                          onOpen={(index) => setViewer({ images: group.messages, index })}
-                          selection={downloadSelectionOpen ? { selectedIDs: selectedDownloadIDs, onToggle: (id) => toggleDownloadSelection([id]) } : undefined}
-                        />
-                      ) : (
-                        <MessageCard
-                          message={message}
-                          onOpenImage={() => setViewer({ images: [message], index: 0 })}
-                          selection={downloadSelectionOpen ? { selected: selectedDownloadIDs.has(message.id), onToggle: () => toggleDownloadSelection([message.id]) } : undefined}
-                        />
-                      )}
-                    </div>
-                  </article>
-                  </Fragment>
-                )
-              })}
+              <TimelineFeed
+                messages={messages} deviceID={authSession.device_id} highlightedID={highlightedID}
+                selecting={selecting} selectedIDs={selectedIDs} toggleSelection={toggleSelection}
+                downloadSelectionOpen={downloadSelectionOpen} selectedDownloadIDs={selectedDownloadIDs}
+                toggleDownloadSelection={toggleDownloadSelection} editSupported={editSupported} sending={sending}
+                beginEdit={beginEdit} copyMessages={copyMessages} setDeleteTargets={setDeleteTargets} setViewer={setViewer}
+              />
               {pendingUploads.map((upload) => (
                 <PendingUploadCard key={upload.id} upload={upload} onRetry={() => void performUpload(upload)} />
               ))}
@@ -1720,105 +1474,6 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   </>)
 }
 
-type TimelineGroup = { key: string, kind: 'single' | 'images', messages: TimelineMessage[] }
-
-function groupTimelineMessages(messages: TimelineMessage[]): TimelineGroup[] {
-  const groups: TimelineGroup[] = []
-  for (const message of messages) {
-    const previous = groups.at(-1)
-    if (message.type === 'image' && message.batch_id && previous?.kind === 'images'
-      && previous.messages[0].batch_id === message.batch_id
-      && previous.messages[0].source_device_id === message.source_device_id) {
-      previous.messages.push(message)
-    } else {
-      groups.push({
-        key: message.type === 'image' && message.batch_id ? `batch-${message.batch_id}` : message.id,
-        kind: message.type === 'image' ? 'images' : 'single',
-        messages: [message],
-      })
-    }
-  }
-  return groups
-}
-
-function MessageActions({ onCopy, onDelete, onEdit, copyLabel, deleteLabel }: { onCopy: () => Promise<boolean>, onDelete?: () => void, onEdit?: () => void, copyLabel: string, deleteLabel: string }) {
-  return (
-    <div className="message-actions" aria-label="消息操作">
-      <CopyButton onCopy={onCopy} label={copyLabel} />
-      <ActionMenu label="更多消息操作">
-        {onEdit && <button type="button" onClick={onEdit} aria-label="编辑文本"><Glyph name="edit" />编辑</button>}
-        {onDelete && <button className="message-action--delete" type="button" onClick={onDelete} aria-label={deleteLabel}><TrashIcon />删除</button>}
-      </ActionMenu>
-    </div>
-  )
-}
-
-function MessageCard({
-  message,
-  onOpenImage,
-  selection,
-}: {
-  message: TimelineMessage,
-  onOpenImage: () => void,
-  selection?: { selected: boolean, onToggle: () => void },
-}) {
-  if (message.type === 'text') {
-    return <div className="message-bubble"><p>{message.text_content}</p></div>
-  }
-  if (message.type === 'image') {
-    return <ImageGrid messages={[message]} onOpen={onOpenImage} selection={selection ? { selectedIDs: selection.selected ? new Set([message.id]) : new Set<string>(), onToggle: selection.onToggle } : undefined} />
-  }
-  const file = message.file
-  return (
-    <div className={`file-card ${selection?.selected ? 'download-selected' : ''}`}>
-      {selection && file?.status === 'available' && (
-        <label className="download-check" aria-label={`选择 ${file.original_filename}`}>
-          <input type="checkbox" checked={selection.selected} onChange={selection.onToggle} />
-          <span aria-hidden="true">✓</span>
-        </label>
-      )}
-      <span className="file-icon" data-ext={fileExtension(file?.original_filename || '')}>{fileExtension(file?.original_filename || '')}</span>
-      <div className="file-copy"><strong title={file?.original_filename}>{file?.original_filename || '文件'}</strong><span>{formatBytes(file?.size_bytes || 0)} · {fileStatusLabel(file)}</span></div>
-      {!selection && file?.status === 'available' && <a className="file-action" href={file.download_url} aria-label={`下载 ${file.original_filename}`} title="下载" download><Glyph name="download" /></a>}
-    </div>
-  )
-}
-
-function ImageGrid({
-  messages,
-  onOpen,
-  selection,
-}: {
-  messages: TimelineMessage[],
-  onOpen: (index: number) => void,
-  selection?: { selectedIDs: ReadonlySet<string>, onToggle: (id: string) => void },
-}) {
-  const visible = messages.slice(0, 6)
-  return (
-    <div className={`image-grid image-grid--${Math.min(messages.length, 5)}`}>
-      {visible.map((message, index) => {
-        const file = message.file
-        const expired = file?.status !== 'available'
-        return (
-          <div className={`image-tile ${selection?.selectedIDs.has(message.id) ? 'download-selected' : ''}`} key={message.id}>
-            <button type="button" onClick={() => onOpen(index)} disabled={!file?.thumbnail_url && expired}>
-              {file?.thumbnail_url ? <img src={file.thumbnail_url} alt={file.original_filename} loading="lazy" /> : <span className="image-placeholder">IMG</span>}
-              {expired && <span className="image-expired">原图已过期</span>}
-              {index === 5 && messages.length > 6 && <span className="image-more">+{messages.length - 5}</span>}
-            </button>
-            {selection && !expired && (
-              <label className="download-check" aria-label={`选择 ${file?.original_filename || '图片'}`}>
-                <input type="checkbox" checked={selection.selectedIDs.has(message.id)} onChange={() => selection.onToggle(message.id)} />
-                <span aria-hidden="true">✓</span>
-              </label>
-            )}
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
 function PendingUploadCard({ upload, onRetry }: { upload: PendingUpload, onRetry: () => void }) {
   return (
     <article className="pending-card">
@@ -1903,36 +1558,22 @@ function ImageViewer({ images, index, confirming, onDelete, onIndexChange, onClo
   )
 }
 
-function fileExtension(filename: string) {
-  const extension = filename.split('.').at(-1)?.toUpperCase() || 'FILE'
-  return extension.length <= 5 ? extension : 'FILE'
-}
-
-function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / 1024 ** 2).toFixed(1)} MB`
-}
-
-function fileStatusLabel(file?: FileAttachment) {
-  if (!file || file.status !== 'available') return '已过期'
-  if (!file.expires_at) return '可下载'
-  const hours = Math.max(0, Math.ceil((new Date(file.expires_at).getTime() - Date.now()) / 3_600_000))
-  return hours >= 24 ? `${Math.ceil(hours / 24)} 天后过期` : `${hours} 小时后过期`
-}
-
 function Brand({ connection }: { connection?: ConnectionState }) {
   return (
-    <a className="brand" href="/" aria-label="私人文件传输助手首页">
+    <a className="brand" href="/" aria-label="TransDot 传输助手首页">
       <span className="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24"><path d="M7.5 8.25 12 3.75l4.5 4.5M12 4.5v10.25M5.5 13.25v4.5A2.25 2.25 0 0 0 7.75 20h8.5a2.25 2.25 0 0 0 2.25-2.25v-4.5" /></svg>
+        <svg viewBox="0 0 24 24">
+          <path d="M3.5 7.5H19l-4-4M20.5 16.5H5l4 4" />
+          <circle cx="5" cy="16.5" r="1.25" fill="currentColor" />
+          <circle cx="19" cy="7.5" r="1.25" fill="currentColor" />
+        </svg>
       </span>
       <span className="brand-copy">
-        <strong>传输助手</strong>
+        <strong>TransDot</strong>
         {connection ? (
           <small className={`brand-connection brand-connection--${connection}`} role="status">
             <span aria-hidden="true" />
-            {connection === 'connected' ? '实时连接' : connection === 'connecting' ? '正在连接' : '等待重连'}
+            {connection === 'connected' ? '已连接' : connection === 'connecting' ? '正在连接' : '等待重连'}
           </small>
         ) : <small className="brand-instance">{instanceHostLabel(window.location.host)}</small>}
       </span>
@@ -1946,10 +1587,6 @@ function SearchIcon() {
 
 function LanTransferIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14m-4-4 4 4-4 4M20 16H6m4-4-4 4 4 4" /></svg>
-}
-
-function TrashIcon() {
-  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M9 7V4.8h6V7M7 7l.8 12h8.4L17 7M10 10.5v5M14 10.5v5" /></svg>
 }
 
 async function copyTextToClipboard(value: string) {
@@ -1968,16 +1605,6 @@ async function copyTextToClipboard(value: string) {
   if (!copied) throw new Error('Clipboard unavailable')
 }
 
-const timeOfDay = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' })
-
-function dayLabel(date: Date) {
-  const today = new Date()
-  if (date.toDateString() === today.toDateString()) return '今天'
-  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1)
-  if (date.toDateString() === yesterday.toDateString()) return '昨天'
-  return date.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', year: date.getFullYear() === today.getFullYear() ? undefined : 'numeric' })
-}
-
 function formatMessageTime(value: string) {
   const date = new Date(value)
   const today = new Date()
@@ -1991,8 +1618,7 @@ function LoadingState() {
   return (
     <section className="state-panel state-panel--center" aria-live="polite">
       <span className="spinner" aria-hidden="true" />
-      <h1>正在准备安全连接</h1>
-      <p>检查浏览器凭据并同步私人时间线。</p>
+      <h1>正在连接…</h1>
     </section>
   )
 }
@@ -2015,15 +1641,23 @@ function PairingCard({ session, secondsRemaining, onRename }: { session: Pairing
   return (
     <section className="pairing-layout browser-pairing" aria-labelledby="pairing-title">
       <div className="pairing-copy">
+        <svg className="pairing-devices" aria-hidden="true" viewBox="0 0 182 80">
+          <rect x="6" y="10" width="37" height="62" rx="8"/>
+          <path d="M20 65h9M21 16h7M122 71h39M142 58v13"/>
+          <rect x="101" y="10" width="76" height="48" rx="7"/>
+          <path className="pairing-link" d="M58 33h26l-6-6M86 47H60l6 6"/>
+          <circle className="pairing-dot" cx="24.5" cy="40" r="5"/>
+          <circle className="pairing-dot" cx="139" cy="34" r="5"/>
+        </svg>
         <h1 id="pairing-title">连接这台电脑</h1>
         <ol className="steps">
-          <li><span>1</span>在手机传输助手里点「添加浏览器」</li>
-          <li><span>2</span>扫描二维码或输入 6 位配对码</li>
+          <li><span>1</span>在手机上打开 TransDot，点「添加浏览器」</li>
+          <li><span>2</span>扫码或输入 6 位配对码</li>
           <li><span>3</span>选择授权方式并确认</li>
         </ol>
         <div className="privacy-note">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5.5 5.8v5.7c0 4.2 2.7 7.6 6.5 9.1 3.8-1.5 6.5-4.9 6.5-9.1V5.8L12 3Z" /><path d="m9.2 12 1.8 1.8 3.8-4" /></svg>
-          在公用电脑上，建议在手机上选择临时授权。
+          公用电脑建议选择临时授权。
         </div>
       </div>
 
@@ -2043,10 +1677,10 @@ function PairingCard({ session, secondsRemaining, onRename }: { session: Pairing
           {nameError && <small role="alert">{nameError}</small>}
         </div>
         <div className="qr-frame" aria-label="Windows 配对二维码">
-          <QRCodeSVG value={session.qr_payload} size={232} level="M" marginSize={2} bgColor="#ffffff" fgColor="#14171c" />
+          <PairingCode value={session.qr_payload} />
         </div>
         <div className="manual-code">
-          <span>无法扫码？输入 6 位码</span>
+          <span>配对码</span>
           <strong aria-label={`配对码 ${session.pairing_code.split('').join(' ')}`}>{formatPairingCode(session.pairing_code)}</strong>
         </div>
         <div className="expiry" aria-live="polite">
@@ -2062,14 +1696,13 @@ function BootstrapCard({ session, secondsRemaining }: { session: BootstrapSessio
   return (
     <section className="pairing-layout" aria-labelledby="bootstrap-title">
       <div className="pairing-copy">
-        <p className="eyebrow">ANDROID BOOTSTRAP</p>
         <h1 id="bootstrap-title">用手机绑定这台服务器</h1>
         <p className="lead">打开传输助手，点击“扫码连接服务器”，扫描右侧二维码并确认服务器指纹。</p>
         <div className="privacy-note">二维码只包含一次性绑定凭据，不包含初始化密钥或长期 Token。</div>
       </div>
       <div className="qr-card">
         <div className="qr-frame" aria-label="Android 绑定二维码">
-          <QRCodeSVG value={session.qr_payload} size={232} level="M" marginSize={2} bgColor="#ffffff" fgColor="#14171c" />
+          <PairingCode value={session.qr_payload} />
         </div>
         <div className="expiry" aria-live="polite">
           <span className="expiry-line"><span style={{ width: `${Math.min(100, secondsRemaining / 1.2)}%` }} /></span>
@@ -2094,7 +1727,6 @@ function RebindCard({
   return (
     <section className="pairing-layout" aria-labelledby="rebind-title">
       <div className="pairing-copy">
-        <p className="eyebrow">ANDROID REBIND</p>
         <h1 id="rebind-title">重新绑定手机</h1>
         <p className="lead">用新安装的传输助手扫描二维码并确认服务器指纹。完成后，旧手机会立即断开。</p>
         <div className="privacy-note">二维码为单次短时凭据，不包含长期 Master Token。</div>
@@ -2105,7 +1737,7 @@ function RebindCard({
       </div>
       <div className="qr-card">
         <div className="qr-frame" aria-label="Android 重绑定二维码">
-          <QRCodeSVG value={session.qr_payload} size={232} level="M" marginSize={2} bgColor="#ffffff" fgColor="#14171c" />
+          <PairingCode value={session.qr_payload} />
         </div>
         <div className="expiry" aria-live="polite">
           <span className="expiry-line"><span style={{ width: `${Math.min(100, secondsRemaining / 1.2)}%` }} /></span>

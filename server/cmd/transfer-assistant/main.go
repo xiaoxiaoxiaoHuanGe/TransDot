@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -44,11 +45,11 @@ func main() {
 	defer db.Close()
 	setupService := setup.NewService(db, cfg.OwnerSetupToken)
 	instanceService := serverinstance.NewService(db)
-	if _, err := instanceService.Get(context.Background()); err != nil {
+	identity, err := instanceService.Get(context.Background())
+	if err != nil {
 		logger.Error("server identity initialization failed", "error", err)
 		os.Exit(1)
 	}
-	identity, _ := instanceService.Get(context.Background())
 	bootstrapService := bootstrap.NewService(db, identity.ID, cfg.PairingTTL)
 	authService := deviceauth.NewService(db)
 	hub := realtime.NewHub()
@@ -81,28 +82,52 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		logger.Error("server listener failed", "error", err)
+		os.Exit(1)
+	}
 	shutdownContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	go fileService.RunCleanup(shutdownContext, 5*time.Minute, func(err error) {
-		logger.Error("periodic cleanup failed", "error", err)
-	})
-
+	cleanupDone := make(chan struct{})
 	go func() {
-		<-shutdownContext.Done()
-		logger.Info("shutdown requested")
-		hub.Close()
-
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := server.Shutdown(ctx); err != nil {
-			logger.Error("graceful shutdown failed", "error", err)
-		}
+		defer close(cleanupDone)
+		fileService.RunCleanup(shutdownContext, 5*time.Minute, func(err error) {
+			logger.Error("periodic cleanup failed", "error", err)
+		})
 	}()
 
-	logger.Info("server starting", "address", cfg.ListenAddress(), "data_dir", cfg.DataDir)
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	logger.Info("server starting", "address", server.Addr, "data_dir", cfg.DataDir)
+	err = serveUntilCancelled(shutdownContext, server, listener, hub)
+	stop()
+	<-cleanupDone
+	if err != nil {
 		logger.Error("server stopped unexpectedly", "error", err)
 		os.Exit(1)
 	}
 	logger.Info("server stopped")
+}
+
+// Serve returns as soon as Shutdown closes the listener. Keep the database
+// open until Shutdown has actually drained active HTTP requests.
+func serveUntilCancelled(ctx context.Context, server *http.Server, listener net.Listener, hub *realtime.Hub) error {
+	finished := make(chan error, 1)
+	go func() { finished <- server.Serve(listener) }()
+	select {
+	case err := <-finished:
+		hub.Close()
+		return err
+	case <-ctx.Done():
+		hub.Close()
+		timeout, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(timeout); err != nil {
+			_ = server.Close()
+			return err
+		}
+		err := <-finished
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
 }

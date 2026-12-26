@@ -15,6 +15,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DownloadTransferTest {
+    @Test fun progressReportsTheFinalSizeWithoutNotifyingOnEverySmallWrite() {
+        // A provider can return short reads, regardless of the requested buffer.
+        val bytes = ByteArray(2 * 1024 * 1024) { it.toByte() }
+        val input = object : java.io.ByteArrayInputStream(bytes) {
+            override fun read(buffer: ByteArray, off: Int, len: Int) = super.read(buffer, off, minOf(len, 1024))
+        }
+        val output = ByteArrayOutputStream()
+        val updates = mutableListOf<Long>()
+        copyDownload(input, output, bytes.size.toLong(), {}) { size, _ -> updates.add(size) }
+        assertArrayEquals(bytes, output.toByteArray())
+        assertEquals(bytes.size.toLong(), updates.last())
+        assertTrue(updates.zipWithNext().all { it.first < it.second })
+        assertTrue("Received ${updates.size} callbacks", updates.size <= 102)
+    }
+
     @Test fun duplicateNamesAreComparedCaseInsensitivelyAndCopiesAreNumbered() {
         assertEquals("plan (2).pdf", allocateDocumentName("plan.pdf", setOf("Plan.PDF", "plan (1).pdf")))
     }

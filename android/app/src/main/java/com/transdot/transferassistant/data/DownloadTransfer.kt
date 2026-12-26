@@ -39,6 +39,7 @@ internal fun copyDownload(
     progress: (Long, Long) -> Unit,
 ) {
     val buffer = ByteArray(64 * 1024)
+    val reporter = TransferProgress(expected) { progress(it, expected) }
     var copied = 0L
     while (true) {
         ensureActive()
@@ -48,9 +49,30 @@ internal fun copyDownload(
         if (expected >= 0 && count > expected - copied) throw IOException("下载文件大小不符")
         output.write(buffer, 0, count)
         copied += count
-        progress(copied, expected)
+        reporter.report(copied)
     }
     ensureActive()
     if (expected >= 0 && copied != expected) throw IOException("下载内容不完整")
     output.flush()
+    reporter.report(copied, finished = true)
+}
+
+/** Coalesce UI work only. Reads, cancellation and integrity checks still run for every buffer. */
+internal class TransferProgress(private val total: Long, private val notify: (Long) -> Unit) {
+    private var lastBytes = -1L
+    private var lastTick = 0L
+    private var lastPercent = -1
+
+    fun report(bytes: Long, finished: Boolean = false) {
+        if (bytes == lastBytes) return
+        val now = System.nanoTime()
+        val percent = if (total > 0) (bytes.toDouble() / total * 100).toInt() else -1
+        if (!finished && lastBytes >= 0L) {
+            if (now - lastTick < 80_000_000L || (percent >= 0 && percent == lastPercent)) return
+        }
+        lastBytes = bytes
+        lastTick = now
+        lastPercent = percent
+        notify(bytes)
+    }
 }

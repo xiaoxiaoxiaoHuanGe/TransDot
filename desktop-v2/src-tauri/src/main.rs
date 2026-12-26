@@ -4,7 +4,6 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{
-    image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
     AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
@@ -276,25 +275,22 @@ fn copy_text(
 }
 
 #[tauri::command]
-fn copy_image_png(
-    window: WebviewWindow, app: AppHandle, state: State<'_, Shared>, data: String,
+async fn copy_image_png(
+    window: WebviewWindow, app: AppHandle, state: State<'_, Shared>, request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
     verify_remote(&window, &state)?;
-    if data.len() > 16 * 1024 * 1024 { return Err("图片大小超过限制".into()); }
-    let bytes = {
-        use base64::Engine;
-        base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("图片数据无效".into());
     };
-    if bytes.len() > 12 * 1024 * 1024 { return Err("图片大小超过限制".into()); }
-    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-        .map_err(|e| format!("图片解析失败: {e}"))?;
-    let rgba = image.into_rgba8();
-    let (width, height) = rgba.dimensions();
-    if width == 0 || height == 0 || (width as u64)*(height as u64) > 12_000_000 {
-        return Err("图片像素尺寸超限".into());
+    if data.len() > clipboard::LIMIT || !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("PNG 不可用或超过 12 MB".into());
     }
-    app.clipboard().write_image(&Image::new_owned(rgba.into_raw(), width, height))
-        .map_err(|e| e.to_string())
+    let bytes = data.clone();
+    let image = tauri::async_runtime::spawn_blocking(move || clipboard::decode(&bytes))
+        .await.map_err(|_| "图片解码未完成")??;
+    // User preferences and the active origin may change while decoding.
+    verify_remote(&window, &state)?;
+    app.clipboard().write_image(&image).map_err(|e| e.to_string())
 }
 
 // Diagnostics do not depend on auto-copy being enabled.

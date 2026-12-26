@@ -10,24 +10,14 @@ import {
   type Session,
 } from './api'
 import { PanelClipboard } from './clipboard'
+import { mergeTimeline, reconcilePage, replaceRevision } from '../../web/src/timeline'
 import { saveDeviceName } from './Pairing'
 
 export type Alert = (text: string, failure?: boolean) => void
 export type Status = '同步中' | '已连接' | '重连中' | '同步失败'
 
-export function ordered(items: Message[]) {
-  return [...items].sort(
-    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id.localeCompare(a.id)
-  )
-}
-
-export function merge(items: Message[], update: Message[]) {
-  const map = new Map(items.map((item) => [item.id, item]))
-  for (const item of update) {
-    const existing = map.get(item.id)
-    if ((existing?.revision ?? 0) <= (item.revision ?? 0)) map.set(item.id, item)
-  }
-  return ordered([...map.values()])
+function merge(items: Message[], update: Message[]) {
+  return mergeTimeline(items, update, 'descending')
 }
 
 export function useInbox(
@@ -69,7 +59,7 @@ export function useInbox(
     (item: Message) => {
       if (!item?.id || signal.aborted) return
       setMessages((prev) => merge(prev, [item]))
-      setResults((prev) => prev?.map((row) => (row.id === item.id ? item : row)) ?? null)
+      setResults(prev => prev && replaceRevision(prev, item))
     },
     [signal]
   )
@@ -128,7 +118,7 @@ export function useInbox(
           setLoading(false)
           setConnected(live.current ? '已连接' : '重连中')
           if (!hasOlderPages.current) {
-            setMessages(ordered(data.messages))
+            setMessages(prev => reconcilePage(prev, data.messages, 'descending'))
             setCursor(data.next_before || '')
           } else setMessages((prev) => merge(prev, data.messages))
           break
@@ -137,10 +127,8 @@ export function useInbox(
           upsert(data)
           break
         case 'message.updated': {
-          const replace = (item: Message) => item.id === data.id
-            ? { ...data, shared_history: item.shared_history } : item
-          setMessages(prev => prev.map(replace))
-          setResults(prev => prev?.map(replace) ?? null)
+          setMessages(prev => replaceRevision(prev, data))
+          setResults(prev => prev && replaceRevision(prev, data))
           break
         }
         case 'message.deleted':

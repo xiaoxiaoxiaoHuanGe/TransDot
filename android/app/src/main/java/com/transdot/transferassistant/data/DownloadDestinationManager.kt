@@ -161,7 +161,7 @@ class DownloadDestinationManager(
     fun systemFolderIntent(initialUri: Uri? = null): Intent? =
         (preferences.load().defaultSaveTreeUri?.let(Uri::parse) ?: initialUri)?.let { uri ->
             Intent(systemSaveLocationIntentSpec().action).apply {
-                putExtra(DocumentsContract.EXTRA_INITIAL_URI, uri)
+                if (android.os.Build.VERSION.SDK_INT >= 26) putExtra(DocumentsContract.EXTRA_INITIAL_URI, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             }
         }
