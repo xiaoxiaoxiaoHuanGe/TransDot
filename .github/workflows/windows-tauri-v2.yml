@@ -40,10 +40,22 @@ jobs:
         run: npm run client
       - name: Rust validation
         working-directory: desktop-v2/src-tauri
-        run: cargo test
+        run: cargo test --locked
       - name: Package Tauri Windows installer
         working-directory: desktop-v2
         run: npm run build
+      - name: Install the package for the installed-client smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(Get-ChildItem 'desktop-v2/src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe')
+          if ($files.Count -ne 1) { throw "Expected one installer, found $($files.Count)" }
+          $dest = Join-Path $env:RUNNER_TEMP 'TransDot Install'
+          $process = Start-Process -FilePath $files[0].FullName -ArgumentList "/S /D=$dest" -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode -ne 0) { throw "Installer exited $($process.ExitCode)" }
+          $version = (Get-Content desktop-v2/package.json -Raw | ConvertFrom-Json).version
+          $exe = Get-Item -LiteralPath (Join-Path $dest 'transdot_desktop.exe')
+          if ($exe.VersionInfo.FileVersion -notin @($version, "$version.0")) { throw 'Wrong installed version' }
       - name: Launch packaged client against local-only test API
         working-directory: desktop-v2
         timeout-minutes: 3
