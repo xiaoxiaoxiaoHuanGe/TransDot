@@ -3,22 +3,34 @@ type Stage = '权限检查' | '下载' | '排队' | '转换' | '浏览器写入'
 const diagnostics: string[] = []
 export function imageDiagnostics() { return diagnostics.slice() }
 
+export function recordImageEvent(fields: (string | number)[]) {
+  if (diagnostics.length >= 32) diagnostics.shift()
+  diagnostics.push([new Date().toTimeString().slice(0, 8), ...fields].filter(Boolean).join(' '))
+}
+
 export class ImageJob {
   stage: Stage = '下载'
   expired = false
   private attempt = 0
   private readonly start = Date.now()
-  private readonly timer: ReturnType<typeof setTimeout>
+  private timer?: ReturnType<typeof setTimeout>
   private readonly deadline: Promise<never>
 
-  constructor(private readonly mode: '手动' | '自动', abort: () => void) {
+  constructor(private readonly mode: '手动' | '自动', private readonly abort: () => void) {
     let rejectTimeout!: (reason: Error) => void
     this.deadline = new Promise<never>((_, reject) => { rejectTimeout = reject })
+    this.rejectTimeout = rejectTimeout
+    this.resume()
+  }
+
+  private readonly rejectTimeout: (error: Error) => void
+  resume() {
+    this.close()
     this.timer = setTimeout(() => {
       this.expired = true
       this.record('超时')
-      rejectTimeout(new Error('图片' + this.stage + '超时，请重试。'))
-      abort()
+      this.rejectTimeout(new Error('图片' + this.stage + '超时，请重试。'))
+      this.abort()
     }, 20_000)
   }
 
@@ -27,10 +39,8 @@ export class ImageJob {
   close() { clearTimeout(this.timer) }
 
   record(result: '超时' | '失败' | '重试' | '恢复' | '转原生', code = '') {
-    const entry = [new Date().toTimeString().slice(0, 8), this.mode, this.stage, result,
-      this.attempt ? '第' + this.attempt + '次' : '', Date.now() - this.start + 'ms', code].filter(Boolean).join(' ')
-    if (diagnostics.length >= 32) diagnostics.shift()
-    diagnostics.push(entry)
+    recordImageEvent([this.mode, this.stage, result, this.attempt ? '第' + this.attempt + '次' : '',
+      Date.now() - this.start + 'ms', code])
   }
 
   async native(write: () => Promise<unknown>, current: () => boolean) {

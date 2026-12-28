@@ -1,3 +1,4 @@
+import { downloadImage } from '../../client/imageDownload'
 import { ImageJob } from '../../client/imageJob'
 /* One receiver shared by the packaged history and quick-send views. WebView2
    retains the HttpOnly credentials. Never pass them to the native bridge. */
@@ -120,9 +121,6 @@ import { ImageJob } from '../../client/imageJob'
     } catch { return null; }
   }
   async function asPngBytes(blob) {
-    // Rust checks format and dimensions before decoding. Existing PNGs can
-    // cross the binary IPC bridge without canvas or a second encoding.
-    if (blob.type === "image/png") return new Uint8Array(await blob.arrayBuffer());
     const bitmap = await createImageBitmap(blob);
     try {
       if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 12_000_000) return null;
@@ -169,13 +167,12 @@ import { ImageJob } from '../../client/imageJob'
         const path = safeImagePath(message.file.download_url);
         if (!path) return;
         job.stage = '下载';
-        const response = await job.wait(fetch(path, {credentials:"same-origin",cache:"no-store",signal}));
-        if (!response.ok) throw Error();
-        const blob = await job.wait(response.blob());
-        if (signal.aborted) return;
+        job.close();
+        const {bytes, type} = await downloadImage(path, message.file.size_bytes, signal, '自动');
+        if (signal.aborted || requestId !== counter) return;
+        job.resume();
         job.stage = '转换';
-        if (blob.size > 12*1024*1024 || !blob.type.startsWith("image/")) throw Error();
-        const data = await job.wait(asPngBytes(blob));
+        const data = type === 'image/png' ? bytes : await job.wait(asPngBytes(new Blob([bytes], {type})));
         if (signal.aborted || requestId !== counter) return;
         if (!data) throw Error();
         job.stage = '排队';

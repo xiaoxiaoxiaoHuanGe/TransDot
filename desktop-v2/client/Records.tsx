@@ -32,23 +32,25 @@ function stamp(time: string) {
     : date.toLocaleDateString('zh-CN')
 }
 
+function Thumbnail({ src }: { src: string }) {
+  const [attempt, retry] = useState(0)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    if (!failed) return
+    const reload = () => { setFailed(false); retry(n => n + 1) }
+    const timer = attempt < 2 ? setTimeout(reload, attempt ? 2500 : 600) : undefined
+    window.addEventListener('online', reload)
+    return () => { clearTimeout(timer); window.removeEventListener('online', reload) }
+  }, [attempt, failed])
+  return failed ? null : <img key={attempt} ref={observePreview} src={src} alt="" loading="lazy" onError={() => setFailed(true)} />
+}
+
 function TypeMark({ item }: { item: Message }) {
   if (item.type === 'image') {
     const thumb = filePath(item.file?.thumbnail_url)
     return (
       <span className="kind image">
-        {thumb ? (
-          <img
-            ref={observePreview}
-            key={thumb}
-            src={thumb}
-            alt=""
-            loading="lazy"
-            onError={(e) => {
-              e.currentTarget.hidden = true
-            }}
-          />
-        ) : null}
+        {thumb && <Thumbnail key={thumb} src={thumb} />}
         <Image />
       </span>
     )

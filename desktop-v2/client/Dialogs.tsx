@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Copy, Download, Pencil } from 'lucide-react'
 import {
   api,
@@ -14,6 +14,30 @@ import {
 import { Sheet } from './controls'
 import { imageDiagnostics } from './imageJob'
 import type { Alert, Inbox } from './useInbox'
+
+function OriginalImage({ item, url, clipboard }: { item: Message; url: string; clipboard: Inbox['clipboard'] }) {
+  const [src, setSrc] = useState('')
+  const [failed, setFailed] = useState(false)
+  const [attempt, retry] = useState(0)
+  useEffect(() => {
+    let active = true
+    let local: string | undefined
+    setFailed(false)
+    setSrc('')
+    clipboard.preview(item).then(blob => {
+      if (!active) return
+      if (blob) local = URL.createObjectURL(blob)
+      setSrc(local || url)
+    }).catch(() => { if (active) setFailed(true) })
+    return () => {
+      active = false
+      if (local) URL.revokeObjectURL(local)
+    }
+  }, [clipboard, item, url, attempt])
+  if (failed) return <button className="link" onClick={() => retry(n => n + 1)}>重新加载原图</button>
+  return src ? <img className="preview" src={src} alt={messageText(item)} onError={() => setFailed(true)} />
+    : <span role="status">正在加载原图…</span>
+}
 
 export type Overlay =
   | { type: 'rename' }
@@ -117,7 +141,7 @@ export function RecordDialog({
         title={item.type === 'text' ? '文字详情' : item.type === 'image' ? '图片预览' : '文件详情'}
         onClose={close}
       >
-        {item.type === 'image' && url && <img className="preview" src={url} alt={messageText(item)} />}
+        {item.type === 'image' && url && <OriginalImage key={url} item={item} url={url} clipboard={inbox.clipboard} />}
         <p className="full-text" dir="auto">
           {messageText(item)}
         </p>

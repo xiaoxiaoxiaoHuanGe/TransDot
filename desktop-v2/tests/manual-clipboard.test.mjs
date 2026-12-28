@@ -72,8 +72,10 @@ test('a slow image cannot replace newer text or survive removal or logout',async
 })
 test('failed downloads can be retried and native errors are localized',async t=>{
   const {panel,requests}=fixture(t)
-  requests.mock.mockImplementationOnce(async()=>{throw Error('Failed to fetch')})
+  requests.mock.mockImplementation(async()=>{throw new TypeError('Failed to fetch')})
   await assert.rejects(panel.copy(img()),/原图下载失败/)
+  assert.equal(requests.mock.callCount(),2)
+  requests.mock.mockImplementation(async()=>ok())
   assert.equal(await panel.copy(img()),true)
   const failed=new PanelClipboard(async()=>{throw Error('Document is not focused')})
   await assert.rejects(failed.copy('copy'),/复制失败/)
@@ -135,11 +137,15 @@ test('a stalled download times out, aborts and evicts its cache entry',async t=>
   const {panel,requests}=fixture(t)
   t.mock.timers.enable({apis:['setTimeout']})
   let signal
-  requests.mock.mockImplementationOnce((_,init)=>{signal=init.signal;return new Promise(()=>{})})
+  requests.mock.mockImplementation((_,init)=>{signal=init.signal;return new Promise(()=>{})})
   const pending=assert.rejects(panel.copy(img()),/下载.*超时/)
-  t.mock.timers.tick(21000)
+  t.mock.timers.tick(10000)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(requests.mock.callCount(),2)
+  t.mock.timers.tick(10000)
   await pending
   assert.ok(signal.aborted)
+  requests.mock.mockImplementation(async()=>ok())
   assert.equal(await panel.copy(img()),true)
 })
 test('an unacknowledged native image is never replayed after timeout',async t=>{
@@ -163,4 +169,101 @@ test('bounded failure diagnostics retain only stage, timing and numeric OS code'
   const rows=imageDiagnostics().slice(-3)
   assert.ok(rows.every(row=>row.includes('Win32 5')&&!row.includes('SECRET')))
   assert.ok(rows.at(-1).includes('失败'))
+})
+
+const flush = () => new Promise(done=>setImmediate(done))
+test('a progressing download survives the old 20s limit and writes exactly once',async t=>{
+  const {panel,requests,writes}=fixture(t)
+  t.mock.timers.enable({apis:['setTimeout','Date']})
+  let stream
+  requests.mock.mockImplementationOnce(async()=>new Response(new ReadableStream({start(c){stream=c}}),{headers:{'Content-Type':'image/png'}}))
+  const pending=panel.copy(img()).catch(e=>e.message)
+  await flush()
+  for(const byte of [1,2,3]){
+    t.mock.timers.tick(8000)
+    stream.enqueue(new Uint8Array([byte]))
+    await flush()
+  }
+  stream.close()
+  assert.equal(await pending,true)
+  assert.equal(writes.length,1)
+  assert.equal(requests.mock.callCount(),1)
+})
+test('manual click replaces a stale preload without waiting for the full deadline',async t=>{
+  const {panel,requests}=fixture(t)
+  t.mock.timers.enable({apis:['setTimeout','Date']})
+  let old
+  requests.mock.mockImplementationOnce((_,init)=>{old=init.signal;return new Promise(()=>{})})
+  panel.warm([img()])
+  t.mock.timers.tick(8000)
+  const pending=panel.copy(img())
+  assert.equal(old.aborted,true)
+  assert.equal(await pending,true)
+})
+test('truncated body resumes from a validated offset without copying partial bytes',async t=>{
+  const {panel,requests,writes}=fixture(t)
+  const headers={'Content-Type':'image/jpeg','Last-Modified':'Sun, 01 Nov 2026 12:00:00 GMT','Accept-Ranges':'bytes'}
+  requests.mock.mockImplementationOnce(async()=>new Response(new Uint8Array([1,2]),{headers}))
+  requests.mock.mockImplementation(async(_,init)=>{
+    assert.equal(init.headers.Range,'bytes=2-')
+    assert.equal(init.headers['If-Range'],headers['Last-Modified'])
+    return new Response(new Uint8Array([3]),{status:206,headers:{...headers,'Content-Range':'bytes 2-2/3'}})
+  })
+  assert.equal(await panel.copy(img()),true)
+  assert.deepEqual(writes,[['manual_copy_image',new Uint8Array([1,2,3])]])
+})
+test('no retry of auth errors or oversized images',async t=>{
+  const {panel,requests,writes}=fixture(t)
+  for(const status of [401,403,404,410]){
+    requests.mock.mockImplementationOnce(async()=>new Response(null,{status}))
+    await assert.rejects(panel.copy(img()),e=>e.status===status)
+  }
+  assert.equal(requests.mock.callCount(),4)
+  assert.equal(writes.length,0)
+})
+test('wrong range never reaches clipboard, a full replacement never appends stale bytes',async t=>{
+  const {panel,requests,writes}=fixture(t)
+  const headers={'content-type':'image/png',etag:'"v1"'}
+  for(const status of [206,200]){
+    requests.mock.mockImplementationOnce(async()=>new Response(new Uint8Array([9,9]),{headers}))
+    requests.mock.mockImplementation(async()=>new Response(new Uint8Array([1,2,3]),{status,headers:{...headers,'content-range':'bytes 0-2/3'}}))
+    if(status===206)await assert.rejects(panel.copy(img()),/续传校验/)
+    else assert.equal(await panel.copy(img()),true)
+  }
+  assert.deepEqual(writes,[['manual_copy_image',new Uint8Array([1,2,3])]])
+})
+test('preloads cannot evict a manual download in progress',async t=>{
+  const {panel,requests}=fixture(t)
+  let finish
+  requests.mock.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+  const pending=panel.copy(img())
+  panel.warm([img('new'),img('more')])
+  finish(ok())
+  assert.equal(await pending,true)
+})
+test('uninterrupted slow stream still has a total deadline',async t=>{
+  const {panel,requests,writes}=fixture(t)
+  t.mock.timers.enable({apis:['setTimeout','Date']})
+  let stream
+  requests.mock.mockImplementationOnce(async()=>new Response(new ReadableStream({start(c){stream=c}}),{headers:{'content-type':'image/png'}}))
+  const pending=assert.rejects(panel.copy(img('slow',100)),/下载超时/)
+  await flush()
+  for(let i=0;i<17;i++){
+    t.mock.timers.tick(10000)
+    stream.enqueue(new Uint8Array([i]))
+    await flush()
+  }
+  t.mock.timers.tick(10000)
+  await pending
+  assert.equal(writes.length,0)
+  assert.equal(requests.mock.callCount(),1)
+})
+test('opening the image and copying reuse one completed download',async t=>{
+  const {panel,requests,writes}=fixture(t)
+  const preview=await panel.preview(img())
+  assert.deepEqual([...new Uint8Array(await preview.arrayBuffer())],[1,2,3])
+  assert.equal(writes.length,0)
+  await panel.copy(img())
+  assert.equal(requests.mock.callCount(),1)
+  assert.equal(writes.length,1)
 })

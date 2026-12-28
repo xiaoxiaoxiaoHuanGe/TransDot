@@ -348,6 +348,10 @@ test('a timed out background download aborts without disabling later text',async
   r.server.download=(_,init)=>{signal=init.signal;return new Promise(()=>{})}
   r.sockets[0].receive('message.created',photo('hung'))
   await settle()
+  const first=signal
+  await r.retry()
+  assert.equal(first.aborted,true)
+  assert.notEqual(signal,first)
   await r.retry()
   assert.equal(signal.aborted,true)
   assert.ok(r.events.some(e=>e.type==='copyError'))
@@ -357,7 +361,7 @@ test('a timed out background download aborts without disabling later text',async
 })
 test('manual copy cancels an automatic retry before the second IPC write',async()=>{
   const r=await createMockReceiver()
-  r.server.download=async()=>new Response(new Uint8Array([1]),{headers:{'Content-Type':'image/png'}})
+  r.server.download=async()=>new Response(new Uint8Array(8),{headers:{'Content-Type':'image/png'}})
   let n=0
   const invoke=r.page.__TAURI__.core.invoke
   r.page.__TAURI__.core.invoke=async(name,args)=>{

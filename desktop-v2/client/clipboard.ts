@@ -1,10 +1,11 @@
+import { downloadImage, DownloadError, type Transfer } from './imageDownload'
 import { ImageJob } from './imageJob'
 import { ApiError, filePath, messageText, type Message } from './api'
 
 const MiB = 1024 * 1024
 const limit = 12 * MiB
 const ttl = 90_000
-type Entry = { controller: AbortController; bytes: Promise<Uint8Array<ArrayBuffer>>; png?: Promise<Blob>; size: number; until: number; id: string }
+type Entry = { progress: Transfer; controller: AbortController; bytes: Promise<Uint8Array<ArrayBuffer>>; png?: Promise<Blob>; size: number; until: number; id: string }
 type Invoke = (name: string, args: Uint8Array | { text: string }) => Promise<unknown>
 
 function focusedWriter() {
@@ -34,24 +35,16 @@ function preparedPng(entry: Entry, bytes: Uint8Array<ArrayBuffer>) {
   return pending
 }
 
-async function readImage(url: string, signal: AbortSignal) {
-  const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal, redirect: 'error' })
-  if (!response.ok) throw new ApiError(response.status, '', '原图下载失败，请重试。')
-  const blob = await response.blob()
-  if (!blob.type.startsWith('image/') || !blob.size || blob.size > limit)
-    throw new Error('图片不可用或超过 12 MB，请下载原图。')
-  // Send encoded bytes over Tauri's binary channel, never base64 or a file path.
-  return new Uint8Array(await blob.arrayBuffer())
-}
-
 export class PanelClipboard {
   private entries = new Map<string, Entry>()
   private revision = 0
+  private active?: Entry
   private timer?: ReturnType<typeof setTimeout>
   constructor(private invoke: Invoke = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args)) {}
 
   clear() {
     this.revision++
+    this.active = undefined
     for (const entry of this.entries.values()) entry.controller.abort()
     clearTimeout(this.timer)
     this.entries.clear()
@@ -73,11 +66,11 @@ export class PanelClipboard {
     for (const [url, entry] of this.entries) if (entry.until <= now) this.discard(url)
     if (this.entries.size) {
       const next = Math.min(...Array.from(this.entries.values(), entry => entry.until))
-      this.timer = setTimeout(() => this.prune(), Math.max(1, next - now))
+      if (Number.isFinite(next)) this.timer = setTimeout(() => this.prune(), Math.max(1, Math.min(2147483647, next - now)))
     }
   }
 
-  private image(item: Message) {
+  private image(item: Message, manual = false) {
     const file = item.file
     const url = filePath(file?.download_url)
     const expires = file?.expires_at ? Date.parse(file.expires_at) : Infinity
@@ -86,11 +79,19 @@ export class PanelClipboard {
     if (file.size_bytes > limit) throw new Error('图片超过 12 MB，请下载原图。')
     this.prune()
     const hit = this.entries.get(url)
-    if (hit && hit.id === item.id) return hit
+    if (hit && hit.id === item.id &&
+        (!manual || hit.progress.foreground || hit.progress.ready || Date.now() - hit.progress.lastProgress < 5000)) {
+      if (manual) hit.progress.foreground = true
+      return hit
+    }
     if (hit) this.discard(url)
     const controller = new AbortController()
-    const entry: Entry = { controller, bytes: readImage(url, controller.signal), size: file.size_bytes,
-      until: Math.min(expires, Date.now() + ttl), id: item.id }
+    const progress: Transfer = { lastProgress: Date.now(), received: 0, ready: false, foreground: manual }
+    const entry: Entry = {
+      controller, progress, size: file.size_bytes, id: item.id, until: expires,
+      bytes: downloadImage(url, file.size_bytes, controller.signal, manual ? '手动' : '预载', progress)
+        .then(result => result.bytes),
+    }
     this.entries.set(url, entry)
     const discard = () => { if (this.entries.get(url) === entry) this.entries.delete(url) }
     const trim = () => {
@@ -102,12 +103,28 @@ export class PanelClipboard {
       }
     }
     trim()
-    entry.bytes.then(bytes => { entry.size = bytes.length; trim() }, discard)
+    entry.bytes.then(() => {
+      if (this.entries.get(url) !== entry) return
+      progress.ready = true
+      entry.until = Math.min(expires, Date.now() + ttl)
+      trim()
+      this.prune()
+    }, discard)
     this.prune()
     return entry
   }
 
+  async preview(item: Message) {
+    if (item.file && item.file.size_bytes > limit) return null
+    const entry = this.image(item, true)
+    const bytes = await entry.bytes
+    if (entry.controller.signal.aborted || entry.until <= Date.now()) throw new DownloadError('原图已失效。')
+    return new Blob([bytes], { type: item.file?.mime_type || '' })
+  }
+
   warm(items: Message[]) {
+    // A live feed refresh must never let speculative work evict the user's copy.
+    if (this.active) return
     for (const item of items.slice(0, 2)) {
       if (item.type !== 'image' || !item.file || item.file.size_bytes > 4 * MiB) continue
       try {
@@ -122,9 +139,10 @@ export class PanelClipboard {
     }
   }
 
-  async copy(item: Message | string) {
+  async copy(item: Message | string, notify?: (text: string) => void) {
     const revision = ++this.revision
-    const image = typeof item !== 'string' && item.type === 'image' ? this.image(item) : undefined
+    this.active = undefined
+    const image = typeof item !== 'string' && item.type === 'image' ? this.image(item, true) : undefined
     const queue = typeof window !== 'undefined' && window.__transdotDesktopReceiver?.manualWrite
     const latest = () => revision === this.revision
     if (!image) {
@@ -142,6 +160,7 @@ export class PanelClipboard {
       }
     }
 
+    this.active = image
     const job = new ImageJob('手动', () => {
       if (!latest()) return
       for (const [url, cached] of this.entries) if (cached === image) this.discard(url)
@@ -149,7 +168,12 @@ export class PanelClipboard {
     })
     const current = () => latest() && !job.expired && !image.controller.signal.aborted && image.until > Date.now()
     try {
-      const bytes = await job.wait(image.bytes)
+      job.close() // The streaming reader owns the deadline until all bytes arrive.
+      image.progress.notify = text => { if (current()) notify?.(text) }
+      if (!image.progress.ready) notify?.('图片下载 ' + Math.floor(image.progress.received * 100 / image.size) + '%')
+      const bytes = await image.bytes
+      job.resume()
+      if (current()) notify?.('正在复制图片')
       if (!current()) return false
       job.stage = '排队'
       const write = async () => {
@@ -176,12 +200,14 @@ export class PanelClipboard {
       if (!latest()) return false
       if (job.expired) throw error
       if (job.stage === '下载') {
-        job.record('失败')
-        if (error instanceof ApiError) throw error
+        if (image.controller.signal.aborted) return false
+        if (error instanceof ApiError || error instanceof DownloadError) throw error
         throw new Error('原图下载失败，请检查网络后重试。')
       }
       throw error
     } finally {
+      if (latest()) this.active = undefined
+      if (this.active !== image) image.progress.notify = undefined
       job.close()
     }
   }

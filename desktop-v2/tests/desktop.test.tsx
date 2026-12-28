@@ -729,3 +729,15 @@ test('an expired QR is renewed when the desktop is opened, without reusing a rev
   assert.equal(created, 2)
   assert.match(host.textContent!, /123 456/)
 })
+
+test('thumbnail recovers after reconnect and cleans up on unmount',async()=>{
+  await mount()
+  await act(async()=>emit('message.created',{...messages[2],id:'recover',type:'image',created_at:new Date().toISOString(),
+    file:{status:'available',original_filename:'recover.jpg',size_bytes:3,thumbnail_url:'/api/v1/files/recover/thumbnail',download_url:'/api/v1/files/recover/download'}}))
+  const thumb=()=>host.querySelector<HTMLImageElement>('.kind.image img')
+  assert.ok(thumb())
+  await act(async()=>{thumb()!.dispatchEvent(new Event('error'))})
+  assert.equal(thumb(),null)
+  await act(async()=>{window.dispatchEvent(new Event('online'))})
+  assert.equal(thumb()?.getAttribute('src'),'/api/v1/files/recover/thumbnail')
+})

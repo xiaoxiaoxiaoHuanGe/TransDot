@@ -141,6 +141,7 @@ export function Workspace({
   useEffect(() => {
     if (quick && busyOverlay && overlay?.type !== 'details') act('expand')
   }, [quick, busyOverlay, overlay?.type, act])
+  const [transfer, setTransfer] = useState<string>()
   const [copying, setCopying] = useState<string>()
   const request = useRef(0)
   useEffect(() => {
@@ -159,16 +160,17 @@ export function Workspace({
   const copy = useCallback(
     async (item: Message) => {
       const id = ++request.current
+      setTransfer(undefined)
       setCopying(item.id)
       try {
-        if (!await inbox.clipboard.copy(item) || inbox.signal.aborted) return false
+        if (!await inbox.clipboard.copy(item, setTransfer) || inbox.signal.aborted) return false
         alert(item.type === 'image' ? '已复制图片' : item.type === 'text' ? '已复制' : '已复制文件名')
         return true
       } catch (e) {
         inbox.fail(e)
         return false
       } finally {
-        if (id === request.current) setCopying(undefined)
+        if (id === request.current) { setCopying(undefined); setTransfer(undefined) }
       }
     },
     [alert, inbox.fail, inbox.signal, inbox.clipboard]
@@ -342,7 +344,7 @@ export function Workspace({
         ready
         panel={panel}
         status={inbox.connected}
-        extra={inbox.connected === '已连接' ? expiry : undefined}
+        extra={inbox.connected === '已连接' ? transfer || expiry : undefined}
         act={act}
       />
       <div className="desk" hidden={shownLan}>
