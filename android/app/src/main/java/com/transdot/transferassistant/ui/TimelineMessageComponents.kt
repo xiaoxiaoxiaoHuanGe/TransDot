@@ -53,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.text.intl.Locale as ComposeLocale
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -82,6 +83,8 @@ import com.transdot.transferassistant.data.TimelineMessage
 import com.transdot.transferassistant.data.UploadProgress
 import com.transdot.transferassistant.ui.components.AppIconButton
 import com.transdot.transferassistant.ui.theme.AppSpacing
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -277,7 +280,18 @@ private fun ImageTile(
     onToggle: () -> Unit,
     onLongPress: () -> Unit,
 ) {
-    val bitmap by produceState<Bitmap?>(null, message.id, message.file?.thumbnailUrl) { value = loadImage(message, false) }
+    val aspect = if (message.batchId == null) 1.3f else 1f
+    val preview by produceState<Pair<Bitmap?, PreviewCrop>?>(null, message.id, message.file?.thumbnailUrl, aspect) {
+        value = null
+        val image = loadImage(message, false)
+        val crop = if (image == null) PreviewCrop(false, null) else withContext(Dispatchers.Default) {
+            previewCrop(image, message.file?.id ?: message.id, aspect)
+        }
+        value = image to crop
+    }
+    val bitmap = preview?.first
+    val crop = preview?.second
+    val bias = (crop?.position ?: .5f) * 2 - 1
     val gesture = if (selecting) Modifier.selectionGestures(selected, onToggle, onLongPress)
         else Modifier.combinedClickable(
             onClick = onOpen,
@@ -286,24 +300,27 @@ private fun ImageTile(
             onLongClickLabel = "选择图片",
         )
     Box(
-        modifier.aspectRatio(if (message.batchId == null) 1.3f else 1f)
+        modifier.aspectRatio(aspect)
             .clip(RoundedCornerShape(12.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f), RoundedCornerShape(12.dp))
             .then(gesture)
             .semantics { contentDescription = message.file?.originalFilename ?: "图片" },
     ) {
         if (bitmap != null) {
             Image(
-                requireNotNull(bitmap).asImageBitmap(),
+                bitmap.asImageBitmap(),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
+                contentScale = if (crop?.position == null) ContentScale.Fit else ContentScale.Crop,
+                alignment = if (crop?.vertical == true) BiasAbsoluteAlignment(0f, bias) else BiasAbsoluteAlignment(bias, 0f),
             )
         } else {
             Box(
                 Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                if (preview == null) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                else Text("暂无预览", style = MaterialTheme.typography.labelSmall)
             }
         }
         if (message.file?.status != "available") {

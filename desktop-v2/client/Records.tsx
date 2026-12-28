@@ -1,3 +1,4 @@
+import { observePreview } from '../../web/src/preview'
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Check,
@@ -38,6 +39,8 @@ function TypeMark({ item }: { item: Message }) {
       <span className="kind image">
         {thumb ? (
           <img
+            ref={observePreview}
+            key={thumb}
             src={thumb}
             alt=""
             loading="lazy"

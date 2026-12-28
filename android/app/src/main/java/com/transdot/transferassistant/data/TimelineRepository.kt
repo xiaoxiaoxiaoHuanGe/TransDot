@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
@@ -394,6 +395,24 @@ class NetworkTimelineRepository(
         return Source(uri, filename, resolver.getType(uri) ?: "application/octet-stream", size)
     }
 
+    // JPEG discards alpha. A neutral matte keeps both black and white artwork visible.
+    private fun encodeThumbnail(bitmap: Bitmap): ByteArray {
+        val opaque = if (!bitmap.hasAlpha()) bitmap else {
+            Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888).also {
+                it.eraseColor(0xffaaaaaa.toInt())
+                Canvas(it).drawBitmap(bitmap, 0f, 0f, null)
+            }
+        }
+        return try {
+            val output = ByteArrayOutputStream()
+            check(opaque.compress(Bitmap.CompressFormat.JPEG, 84, output))
+            output.toByteArray()
+        } finally {
+            if (opaque !== bitmap) opaque.recycle()
+            bitmap.recycle()
+        }
+    }
+
     private fun createThumbnail(resolver: ContentResolver, uri: Uri): ByteArray {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(resolver, uri)
@@ -405,10 +424,7 @@ class NetworkTimelineRepository(
                 )
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             }
-            val output = ByteArrayOutputStream()
-            decoded.compress(Bitmap.CompressFormat.JPEG, 84, output)
-            decoded.recycle()
-            return output.toByteArray()
+            return encodeThumbnail(decoded)
         }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -419,12 +435,11 @@ class NetworkTimelineRepository(
         val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
             ?: throw TimelineFailure.Invalid("无法读取所选图片。")
         val scale = minOf(1f, 720f / max(decoded.width, decoded.height))
-        val scaled = if (scale < 1f) Bitmap.createScaledBitmap(decoded, (decoded.width * scale).roundToInt(), (decoded.height * scale).roundToInt(), true) else decoded
-        val output = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 84, output)
-        if (scaled !== decoded) scaled.recycle()
-        decoded.recycle()
-        return output.toByteArray()
+        val scaled = if (scale < 1f) Bitmap.createScaledBitmap(
+            decoded, max(1, (decoded.width * scale).roundToInt()), max(1, (decoded.height * scale).roundToInt()), true,
+        ) else decoded
+        if (scaled !== decoded) decoded.recycle()
+        return encodeThumbnail(scaled)
     }
 
     private fun decodeSampledBitmap(file: File, maxDimension: Int): Bitmap? {

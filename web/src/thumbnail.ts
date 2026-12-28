@@ -7,6 +7,9 @@ export async function createThumbnail(file: File): Promise<Blob> {
     canvas.height = Math.max(1, Math.round(bitmap.height * scale))
     const context = canvas.getContext('2d')
     if (!context) throw new Error('当前浏览器无法生成图片缩略图。')
+    // JPEG drops alpha. Keep both black and white artwork visible on a neutral matte.
+    context.fillStyle = '#aaa'
+    context.fillRect(0, 0, canvas.width, canvas.height)
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
     const thumbnail = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', .84))
     if (!thumbnail) throw new Error('图片缩略图生成失败。')

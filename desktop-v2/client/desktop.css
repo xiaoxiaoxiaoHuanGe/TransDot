@@ -154,7 +154,8 @@ p[role="alert"], .danger { color:var(--warn); }
 .kind,.box { flex:none; position:relative; display:grid; place-items:center; width:36px; height:36px; border-radius:11px; background:var(--tint); color:var(--accent); }
 .kind svg { width:19px; height:19px; }
 .kind.image { color:var(--violet); background:var(--violetTint); }
-.kind.image img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; border-radius:inherit; }
+.kind.image img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; outline:1px solid rgba(128,128,128,.22); outline-offset:-1px; background:var(--violetTint); border-radius:inherit; }
+.kind.image img:not([hidden]) + svg { visibility:hidden; }
 .kind.table,.kind.link-type { color:var(--teal); background:var(--tealTint); }
 .kind.pdf { color:var(--warn); background:var(--warnTint); }
 .kind.archive { color:var(--gold); background:var(--goldTint); }

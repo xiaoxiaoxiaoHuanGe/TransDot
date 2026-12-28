@@ -1,3 +1,4 @@
+import { observePreview } from './preview'
 import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ActionMenu, CopyButton, Glyph, TrashIcon } from './TimelineTools'
 import { sourceDeviceLabel } from './deviceManagement'
@@ -92,7 +93,14 @@ function ImageGrid({
         return (
           <div className={`image-tile ${selection?.selectedIDs.has(message.id) ? 'download-selected' : ''}`} key={message.id}>
             <button type="button" onClick={() => onOpen(index)} disabled={!file?.thumbnail_url && expired}>
-              {file?.thumbnail_url ? <img src={file.thumbnail_url} alt={file.original_filename} loading="lazy" /> : <span className="image-placeholder">IMG</span>}
+              {file?.thumbnail_url ? <img
+                ref={observePreview}
+                key={file.thumbnail_url}
+                src={file.thumbnail_url}
+                alt={file.original_filename}
+                loading="lazy"
+                onError={event => { event.currentTarget.alt = '暂无预览 · ' + file.original_filename }}
+              /> : <span className="image-placeholder">IMG</span>}
               {expired && <span className="image-expired">原图已过期</span>}
               {index === 5 && messages.length > 6 && <span className="image-more">+{messages.length - 5}</span>}
             </button>
