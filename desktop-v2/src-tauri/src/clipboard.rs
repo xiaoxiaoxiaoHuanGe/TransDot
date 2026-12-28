@@ -28,6 +28,20 @@ pub(super) fn decode(data: &[u8]) -> Result<tauri::image::Image<'static>, String
 // The Tauri plugin exposes arboard errors as Display strings.
 const OCCUPIED: &str = "The native clipboard is not accessible due to being held by another party.";
 
+// The clipboard plugin wraps OS errors in a string. Only pass a numeric
+// diagnostic through IPC, never the original message or clipboard data.
+fn write_failure(error: &str) -> String {
+    let label = "系统未能写入剪贴板，请重试。";
+    let code = ["os error ", "error code: "].iter().find_map(|prefix| {
+        let (_, tail) = error.split_once(*prefix)?;
+        tail.split(|ch: char| !ch.is_ascii_digit()).next()?.parse::<u32>().ok()
+    });
+    match code {
+        Some(n) => format!("{label} Win32 {n}"),
+        None => label.to_owned(),
+    }
+}
+
 fn retry(id: usize, mut write: impl FnMut() -> Result<(), String>) -> Result<(),String> {
     for delay in [0, 18, 45, 90] {
         if delay > 0 { std::thread::sleep(std::time::Duration::from_millis(delay)); }
@@ -35,10 +49,7 @@ fn retry(id: usize, mut write: impl FnMut() -> Result<(), String>) -> Result<(),
         match write() {
             Ok(()) => return Ok(()),
             Err(error) if error == OCCUPIED => continue,
-            Err(error) => {
-                eprintln!("[TransDot] clipboard write failed: {error}");
-                return Err("系统未能写入剪贴板，请重试。".into());
-            }
+            Err(error) => return Err(write_failure(&error)),
         }
     }
     Err("剪贴板暂时被占用，请稍后重试。".into())
@@ -74,6 +85,13 @@ pub async fn manual_copy_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn diagnostic_never_echoes_native_details() {
+        let msg = write_failure("private (os error 5) secret");
+        assert!(msg.ends_with("Win32 5") && !msg.contains("private") && !msg.contains("secret"));
+        assert!(write_failure("error code: 1418").ends_with("Win32 1418"));
+        assert_eq!(write_failure("private"), write_failure("error code: invalid"));
+    }
     #[test]
     fn clipboard_contention_is_bounded() {
         let mut calls = 0;

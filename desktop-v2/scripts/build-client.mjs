@@ -1,6 +1,6 @@
 import { build } from 'esbuild'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
 const dir = fileURLToPath(new URL('../', import.meta.url))
@@ -19,8 +19,7 @@ const result = await build({
   define: { 'process.env.NODE_ENV': '"production"' },
 })
 const file = (extension) => result.outputFiles.find((item) => item.path.endsWith(extension)).text
-const receiver = await readFile(new URL('../src-tauri/src/inject.js', import.meta.url), 'utf8')
-const js = (receiver + '\n' + file('.js')).replace(/\r\n?/g, '\n').replace(/<\/script/gi, '<\\/script')
+const js = file('.js').replace(/\r\n?/g, '\n').replace(/<\/script/gi, '<\\/script')
 const hash = createHash('sha256').update(js).digest('base64')
 const html = [
   '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',

@@ -12,6 +12,7 @@ import {
   type Message,
 } from './api'
 import { Sheet } from './controls'
+import { imageDiagnostics } from './imageJob'
 import type { Alert, Inbox } from './useInbox'
 
 export type Overlay =
@@ -109,6 +110,7 @@ export function RecordDialog({
         </Sheet>
       )
     const file = item.file
+    const diagnostics = item.type === 'image' ? imageDiagnostics() : []
     const url = file?.status === 'available' ? filePath(file.download_url) : undefined
     return (
       <Sheet
@@ -132,6 +134,12 @@ export function RecordDialog({
                 : '可下载'
               : '原文件已过期'}
           </p>
+        )}
+        {diagnostics.length > 0 && (
+          <details className="copy-diagnostics">
+            <summary>本次运行的图片复制诊断</summary>
+            <pre>{diagnostics.reverse().join('\n')}</pre>
+          </details>
         )}
         <div className="buttons">
           {inbox.canEdit && !item.shared_history && item.type === 'text' && (

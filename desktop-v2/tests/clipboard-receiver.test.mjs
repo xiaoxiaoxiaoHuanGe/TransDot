@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
+import {buildSync} from 'esbuild'
+import {fileURLToPath} from 'node:url'
 import vm from 'node:vm'
 
-const script = fs.readFileSync(new URL('../src-tauri/src/inject.js', import.meta.url), 'utf8')
+const script = buildSync({entryPoints:[fileURLToPath(new URL('../src-tauri/src/inject.js', import.meta.url))],bundle:true,write:false}).outputFiles[0].text
 const settle = () => new Promise(resolve => setImmediate(resolve))
 const phoneText = id => ({id, type:'text', source_device_id:'phone-1', text_content:id})
 
@@ -340,4 +341,45 @@ test('manual write cancels pending auto copy, suppresses collisions and releases
   send('after')
   await settle()
   assert.deepEqual(r.copies(),['after'])
+})
+test('a timed out background download aborts without disabling later text',async()=>{
+  const r=await createMockReceiver()
+  let signal
+  r.server.download=(_,init)=>{signal=init.signal;return new Promise(()=>{})}
+  r.sockets[0].receive('message.created',photo('hung'))
+  await settle()
+  await r.retry()
+  assert.equal(signal.aborted,true)
+  assert.ok(r.events.some(e=>e.type==='copyError'))
+  r.sockets[0].receive('message.created',phoneText('next'))
+  await settle()
+  assert.deepEqual(r.copies(),['next'])
+})
+test('manual copy cancels an automatic retry before the second IPC write',async()=>{
+  const r=await createMockReceiver()
+  r.server.download=async()=>new Response(new Uint8Array([1]),{headers:{'Content-Type':'image/png'}})
+  let n=0
+  const invoke=r.page.__TAURI__.core.invoke
+  r.page.__TAURI__.core.invoke=async(name,args)=>{
+    if(name==='copy_image_png'){n++;throw 'The native clipboard is not accessible due to being held by another party.'}
+    return invoke(name,args)
+  }
+  r.sockets[0].receive('message.created',photo('retry'))
+  await settle()
+  const manual=r.page.__transdotDesktopReceiver.manualWrite(async()=>true)
+  await r.retry()
+  assert.equal(await manual,true)
+  assert.equal(n,1)
+  assert.ok(!r.events.some(e=>e.type==='copyError'))
+})
+test('automatic image timeout covers stalled permission check and reports no private details',async()=>{
+  const r=await createMockReceiver()
+  const invoke=r.page.__TAURI__.core.invoke
+  r.page.__TAURI__.core.invoke=(name,args)=> name==='clipboard_enabled'?new Promise(()=>{}):invoke(name,args)
+  r.sockets[0].receive('message.created',photo('private-name'))
+  await settle()
+  await r.retry()
+  assert.ok(r.events.some(e=>e.type==='copyError'))
+  assert.ok(r.calls.some(c=>c.name==='receiver_diagnostic' && /权限.*超时/.test(c.args.status)))
+  assert.ok(!JSON.stringify(r.calls).includes('private-name'))
 })

@@ -1,3 +1,4 @@
+import { ImageJob } from '../../client/imageJob'
 /* One receiver shared by the packaged history and quick-send views. WebView2
    retains the HttpOnly credentials. Never pass them to the native bridge. */
 (() => {
@@ -30,9 +31,11 @@
     ++manual;
     return enqueue(write).finally(() => { --manual; });
   }
-  function automatic(id, name, args) {
+  function automatic(id, name, args, job) {
     return enqueue(async () => {
       if (manual || id !== counter || closed) return false;
+      if (job) return job.wait(job.native(() => invoke(name, args),
+        () => !manual && id === counter && !closed));
       await invoke(name, args);
       return true;
     });
@@ -146,39 +149,46 @@
     cancelImage();
     const requestId = ++counter;
     if (message.type === "image") pendingImage = {id: message.id, controller: new AbortController()};
-    const signal = pendingImage?.controller.signal || lifetime.signal;
-    await updateStatus('收到新' + (message.type === 'text' ? '文字' : '图片') + '，准备写入');
+    const controller = pendingImage?.controller;
+    const signal = controller?.signal || lifetime.signal;
+    const job = controller && new ImageJob('自动', () => controller.abort());
+    void updateStatus('收到新' + (message.type === 'text' ? '文字' : '图片') + '，准备写入');
     try {
-      if (!await invoke("clipboard_enabled")) {
-        await updateStatus('收到消息，但自动复制已暂停或来源校验失败');
+      if (job) job.stage = '权限检查';
+      const enabled = invoke("clipboard_enabled");
+      if (!await (job ? job.wait(enabled) : enabled)) {
+        void updateStatus('收到消息，但自动复制已暂停或来源校验失败');
         return;
       }
       if (requestId !== counter) return;
       if (message.type === "text" && typeof message.text_content === "string") {
         if (!await automatic(requestId, "copy_text", {text: message.text_content})) return;
-        await updateStatus('最新文字已写入 Windows 剪贴板');
-      } else if (message.type === "image" &&
-                 message.file?.status === "available" &&
+        void updateStatus('最新文字已写入 Windows 剪贴板');
+      } else if (job && message.file?.status === "available" &&
                  message.file?.size_bytes <= 12*1024*1024) {
         const path = safeImagePath(message.file.download_url);
         if (!path) return;
-        const response = await fetch(path, {credentials:"same-origin",cache:"no-store",signal});
-        if (!response.ok) return;
-        const blob = await response.blob();
-        if (blob.size > 12*1024*1024 || !blob.type.startsWith("image/")) return;
+        job.stage = '下载';
+        const response = await job.wait(fetch(path, {credentials:"same-origin",cache:"no-store",signal}));
+        if (!response.ok) throw Error();
+        const blob = await job.wait(response.blob());
         if (signal.aborted) return;
-        const data = await asPngBytes(blob);
-        if (data && requestId === counter) {
-          if (!await automatic(requestId, "copy_image_png", data)) return;
-          await updateStatus('最新图片已写入 Windows 剪贴板');
-        }
+        job.stage = '转换';
+        if (blob.size > 12*1024*1024 || !blob.type.startsWith("image/")) throw Error();
+        const data = await job.wait(asPngBytes(blob));
+        if (signal.aborted || requestId !== counter) return;
+        if (!data) throw Error();
+        job.stage = '排队';
+        if (!await job.wait(automatic(requestId, "copy_image_png", data, job))) return;
+        void updateStatus('最新图片已写入 Windows 剪贴板');
       }
-    } catch (error) {
-      if (signal.aborted) return;
-      console.warn("[TransDot v2] Clipboard sync error:",error);
+    } catch {
+      if (requestId !== counter || closed) return;
+      if (job && !job.expired && job.stage !== '系统写入') job.record('失败');
       notify("copyError", message.id);
-      await updateStatus('剪贴板操作失败: ' + String(error).slice(0,180));
+      void updateStatus(job ? '自动复制图片' + job.stage + (job.expired ? '超时' : '失败') : '自动复制文字失败');
     } finally {
+      job?.close();
       if (pendingImage?.controller.signal === signal) pendingImage = undefined;
     }
   }

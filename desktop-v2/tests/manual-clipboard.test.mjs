@@ -110,3 +110,57 @@ test('focused image copy uses cached PNG, falls back once on focus loss, no dupl
   assert.equal(browser,2)
   assert.equal(writes.length,2)
 })
+test('image busy retries reuse one download and stop on success',async t=>{
+  const {panel,requests}=fixture(t)
+  let n=0
+  panel.invoke=async()=>{if(++n<3) throw '系统未能写入剪贴板，请重试。'}
+  assert.equal(await panel.copy(img()),true)
+  assert.equal(n,3)
+  assert.equal(requests.mock.callCount(),1)
+})
+test('a new text stops image retries, invalid images never retry',async t=>{
+  const {panel}=fixture(t)
+  let n=0
+  panel.invoke=async name=>{if(name==='manual_copy_image'){n++;throw '剪贴板暂时被占用，请稍后重试。'}}
+  const pending=panel.copy(img())
+  await new Promise(resolve=>setTimeout(resolve,15))
+  await panel.copy('new')
+  assert.equal(await pending,false)
+  assert.equal(n,1)
+  panel.invoke=async()=>{n++;throw '无法解析图片，请下载原图。'}
+  await assert.rejects(panel.copy(img()),/无法解析/)
+  assert.equal(n,2)
+})
+test('a stalled download times out, aborts and evicts its cache entry',async t=>{
+  const {panel,requests}=fixture(t)
+  t.mock.timers.enable({apis:['setTimeout']})
+  let signal
+  requests.mock.mockImplementationOnce((_,init)=>{signal=init.signal;return new Promise(()=>{})})
+  const pending=assert.rejects(panel.copy(img()),/下载.*超时/)
+  t.mock.timers.tick(21000)
+  await pending
+  assert.ok(signal.aborted)
+  assert.equal(await panel.copy(img()),true)
+})
+test('an unacknowledged native image is never replayed after timeout',async t=>{
+  const {panel}=fixture(t)
+  t.mock.timers.enable({apis:['setTimeout']})
+  let n=0
+  panel.invoke=async()=>{n++;return new Promise(()=>{})}
+  const pending=assert.rejects(panel.copy(img()),/超时/)
+  await new Promise(resolve=>setImmediate(resolve))
+  t.mock.timers.tick(21000)
+  await pending
+  assert.equal(n,1)
+})
+test('bounded failure diagnostics retain only stage, timing and numeric OS code',async t=>{
+  const {panel}=fixture(t)
+  const {imageDiagnostics}=createRequire(import.meta.url)('../client/imageJob.ts')
+  let calls=0
+  panel.invoke=async()=>{calls++;throw '系统未能写入剪贴板，请重试。 Win32 5 SECRET-PAYLOAD'}
+  await assert.rejects(panel.copy(img()),/3 次.*Win32 5/)
+  assert.equal(calls,3)
+  const rows=imageDiagnostics().slice(-3)
+  assert.ok(rows.every(row=>row.includes('Win32 5')&&!row.includes('SECRET')))
+  assert.ok(rows.at(-1).includes('失败'))
+})

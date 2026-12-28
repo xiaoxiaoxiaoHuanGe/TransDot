@@ -215,6 +215,9 @@ kbd { font:inherit; font-size:11px; padding:0 5px; line-height:19px; border:1px 
 .sheet header { justify-content:space-between; margin-bottom:12px; }
 .sheet .buttons { justify-content:flex-end; gap:8px; margin-top:17px; }
 .sheet form { display:grid; gap:6px; }
+.copy-diagnostics { margin-top:10px; font-size:12px; }
+.copy-diagnostics summary { cursor:pointer; }
+.copy-diagnostics pre { max-height:120px; overflow:auto; white-space:pre-wrap; user-select:text; }
 .full-text { color:var(--ink); white-space:pre-wrap; user-select:text; max-height:52dvh; overflow-y:auto; margin-bottom:10px; }
 .preview { display:block; margin:0 auto 10px; max-height:48dvh; max-width:100%; object-fit:contain; }
 .notice { position:fixed; z-index:11; left:50%; bottom:48px; transform:translateX(-50%); width:max-content; max-width:calc(100% - 32px); display:flex; align-items:center; gap:7px; font-size:13px; padding:8px 15px; color:white; background:#23314a; border:1px solid #495876; border-radius:12px; box-shadow:var(--shadow); }

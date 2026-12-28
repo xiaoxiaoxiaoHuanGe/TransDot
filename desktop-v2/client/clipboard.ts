@@ -1,3 +1,4 @@
+import { ImageJob } from './imageJob'
 import { ApiError, filePath, messageText, type Message } from './api'
 
 const MiB = 1024 * 1024
@@ -124,45 +125,64 @@ export class PanelClipboard {
   async copy(item: Message | string) {
     const revision = ++this.revision
     const image = typeof item !== 'string' && item.type === 'image' ? this.image(item) : undefined
-    let bytes: Uint8Array<ArrayBuffer> | undefined
-    try {
-      if (image) bytes = await image.bytes
-    } catch (error) {
-      if (revision !== this.revision) return false
-      if (error instanceof ApiError) throw error
-      throw new Error('原图下载失败，请检查网络后重试。')
+    const queue = typeof window !== 'undefined' && window.__transdotDesktopReceiver?.manualWrite
+    const latest = () => revision === this.revision
+    if (!image) {
+      const text = typeof item === 'string' ? item : messageText(item)
+      const write = async () => {
+        if (!latest()) return false
+        await this.invoke('manual_copy_text', { text })
+        return latest()
+      }
+      try {
+        return await (queue ? queue(write) : write())
+      } catch (error) {
+        if (!latest()) return false
+        throw new Error(typeof error === 'string' && /[一-鿿]/.test(error) ? error : '复制失败，请稍后重试。')
+      }
     }
-    const current = () => revision === this.revision && (!image ||
-      (image.until > Date.now() && [...this.entries.values()].includes(image)))
-    if (!current()) return false
-    const write = async () => {
+
+    const job = new ImageJob('手动', () => {
+      if (!latest()) return
+      for (const [url, cached] of this.entries) if (cached === image) this.discard(url)
+      this.prune()
+    })
+    const current = () => latest() && !job.expired && !image.controller.signal.aborted && image.until > Date.now()
+    try {
+      const bytes = await job.wait(image.bytes)
       if (!current()) return false
-      if (bytes && image) {
+      job.stage = '排队'
+      const write = async () => {
+        if (!current()) return false
         if (focusedWriter()) {
           try {
+            job.stage = '转换'
             const png = await preparedPng(image, bytes)
             if (!current()) return false
             if (focusedWriter()) {
+              job.stage = '浏览器写入'
               await navigator.clipboard.write([new ClipboardItem({'image/png': png})])
               return current()
             }
           } catch {
-            // WebView2 can lose focus during decode or decline clipboard access.
-            // Only a rejected write may fall back to the original encoded bytes.
+            if (!current()) return false
+            job.record('转原生')
           }
         }
-        if (!current()) return false
-        await this.invoke('manual_copy_image', bytes)
-      } else await this.invoke('manual_copy_text', { text: typeof item === 'string' ? item : messageText(item) })
-      return revision === this.revision
-    }
-    try {
-      const queue = typeof window !== 'undefined' && window.__transdotDesktopReceiver?.manualWrite
-      return await (queue ? queue(write) : write())
+        return job.native(() => this.invoke('manual_copy_image', bytes), current)
+      }
+      return await job.wait(queue ? queue(() => job.wait(write())) : write())
     } catch (error) {
-      if (revision !== this.revision) return false
-      const message = typeof error === 'string' && /[\u4e00-\u9fff]/.test(error) ? error : '复制失败，请稍后重试。'
-      throw new Error(message)
+      if (!latest()) return false
+      if (job.expired) throw error
+      if (job.stage === '下载') {
+        job.record('失败')
+        if (error instanceof ApiError) throw error
+        throw new Error('原图下载失败，请检查网络后重试。')
+      }
+      throw error
+    } finally {
+      job.close()
     }
   }
 }
