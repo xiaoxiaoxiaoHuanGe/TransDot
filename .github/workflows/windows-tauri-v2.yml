@@ -22,6 +22,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop-v2/updater/go.mod
+          cache: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -55,6 +59,10 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "Installer exited $($process.ExitCode)" }
           $version = (Get-Content desktop-v2/package.json -Raw | ConvertFrom-Json).version
           $exe = Get-Item -LiteralPath (Join-Path $dest 'transdot_desktop.exe')
+          $helper = Join-Path $dest 'tdot-update.exe'
+          if ((Get-FileHash $helper).Hash -ne (Get-FileHash 'desktop-v2/src-tauri/tdot-update.exe').Hash) { throw 'Unexpected updater binary' }
+          $state = & $helper status | ConvertFrom-Json
+          if ($state.Current -ne $version -or $state.Error) { throw 'Updater version mismatch' }
           if ($exe.VersionInfo.FileVersion -notin @($version, "$version.0")) { throw 'Wrong installed version' }
       - name: Launch packaged client against local-only test API
         working-directory: desktop-v2

@@ -22,13 +22,13 @@ test('the remote WebView selects a stable per-user profile before navigation', (
   assert.doesNotMatch(profiles, /read_dir\(/, 'never choose from previous Windows logons')
 })
 test('desktop version is consistent across installer, Rust binary and package', () => {
-  assert.equal(JSON.parse(read('package.json')).version, '2.5.4')
+  assert.equal(JSON.parse(read('package.json')).version, '2.5.5')
   const lock = JSON.parse(read('package-lock.json'))
-  assert.equal(lock.version, '2.5.4')
-  assert.equal(lock.packages[''].version, '2.5.4')
-  assert.match(read('src-tauri/Cargo.lock'), /name = "transdot_desktop"\r?\nversion = "2\.5\.4"/)
-  assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, '2.5.4')
-  assert.match(read('src-tauri/Cargo.toml'), /^version = "2\.5\.4"\s*$/m)
+  assert.equal(lock.version, '2.5.5')
+  assert.equal(lock.packages[''].version, '2.5.5')
+  assert.match(read('src-tauri/Cargo.lock'), /name = "transdot_desktop"\r?\nversion = "2\.5\.5"/)
+  assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, '2.5.5')
+  assert.match(read('src-tauri/Cargo.toml'), /^version = "2\.5\.5"\s*$/m)
 })
 test('the settings and main WebViews share background arguments for a shared Windows profile',()=>{
   const main=read('src-tauri/src/main.rs')
@@ -177,7 +177,7 @@ test('remote WebView custom clipboard commands have real Tauri ACL grants',()=>{
  const local=JSON.parse(read('src-tauri/capabilities/settings.json'))
  const remoteCommands=['copy_text','copy_image_png','clipboard_enabled','receiver_diagnostic','panel_action',
    'lan_begin','lan_append','lan_finish','lan_abort','lan_open_folder','lan_received']
- const localCommands=['get_settings','configure_server','configure_shortcut','set_preference']
+ const localCommands=['app_update','get_settings','configure_server','configure_shortcut','set_preference']
  assert.match(build,/AppManifest::new\(\)\.commands/)
  for(const command of [...remoteCommands,...localCommands]) {
    assert.ok(build.includes('"'+command+'"'), 'manifest must register '+command)

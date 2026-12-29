@@ -14,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import com.transdot.transferassistant.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,54 +27,96 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
-data class AppUpdateState(val update: AppUpdate? = null, val checking: Boolean = false, val downloading: Boolean = false, val progress: Float = 0f, val ready: Boolean = false, val visible: Boolean = false, val error: String? = null, val notice: String? = null)
+data class AppUpdateState(val badge: Boolean = false, val update: AppUpdate? = null, val checking: Boolean = false, val downloading: Boolean = false, val progress: Float = 0f, val ready: Boolean = false, val visible: Boolean = false, val error: String? = null, val notice: String? = null)
 
 class AppUpdateModel(application: Application) : AndroidViewModel(application) {
-    var transferBusy: Boolean = false
+    var timelineBusy = false
+    var lanBusy = false
+    val transferBusy get() = timelineBusy || lanBusy
     private val app = application
     private val prefs = app.getSharedPreferences("online_update", Context.MODE_PRIVATE)
     private val downloads by lazy { app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager }
     private val http by lazy {
         OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS).callTimeout(60, TimeUnit.SECONDS).build()
+            .followSslRedirects(false).readTimeout(30, TimeUnit.SECONDS).callTimeout(10, TimeUnit.SECONDS).build()
     }
     private val state = MutableStateFlow(AppUpdateState())
     val uiState = state.asStateFlow()
+    private val enqueueLock = Any()
     private var monitor: Job? = null
     private val apk get() = File(app.getExternalFilesDir(null), "updates/update.apk")
 
-    init {
-        val raw = prefs.getString("manifest", null)
-        val update = raw?.let { runCatching { parseUpdateManifest(it, Build.SUPPORTED_ABIS.toList(), Build.VERSION.SDK_INT, BuildConfig.VERSION_CODE.toLong()) }.getOrNull() }
+    private val key by lazy {
+        app.resources.openRawResource(com.transdot.transferassistant.R.raw.update_public).bufferedReader().use { it.readText() }
+    }
+    private fun parse(raw: String): AppUpdate? {
+        val payload = signedPayload(raw, key)
+        val candidate = parseUpdateManifest(payload, Build.SUPPORTED_ABIS.toList(), Build.VERSION.SDK_INT, BuildConfig.VERSION_CODE.toLong())
+        if (candidate == null && JSONObject(payload).getLong("versionCode") > BuildConfig.VERSION_CODE)
+            error("新版本暂不支持此设备。")
+        return candidate?.copy(manifest = raw, signed = true)
+    }
+    private fun notifyFor(update: AppUpdate) = shouldNotify(update.versionCode,
+        prefs.getLong("skip", -1), prefs.getLong("later-${update.versionCode}", 0), System.currentTimeMillis())
+
+    private val restore = viewModelScope.launch {
+        val raw = withContext(Dispatchers.IO) { prefs.getString("manifest", null) }
+        val update = withContext(Dispatchers.IO) { raw?.let { runCatching { parse(it) }.getOrNull() } }
         if (update != null) {
-            state.value = AppUpdateState(update = update)
+            state.value = state.value.copy(update = update, badge = notifyFor(update))
             if (prefs.getLong("download_id", -1) != -1L) observeDownload()
         } else if (raw != null || prefs.contains("download_id")) {
-            prefs.getLong("download_id", -1).takeIf { it != -1L }?.let { downloads.remove(it) }
-            apk.delete(); prefs.edit().remove("manifest").remove("download_id").apply()
+            cancelDownload()
+            prefs.edit().remove("manifest").apply()
         }
     }
 
+    fun defer(skip: Boolean) {
+        val version = state.value.update?.versionCode ?: return
+        if (skip) prefs.edit().putLong("skip", version).apply()
+        else prefs.edit().putLong("later-$version", System.currentTimeMillis() + 72 * 3600_000L).apply()
+        state.value = state.value.copy(visible = false, badge = false)
+    }
+
     fun check(manual: Boolean = false) {
+        if (!restore.isCompleted) {
+            viewModelScope.launch { restore.join(); check(manual) }
+            return
+        }
         if (state.value.checking || state.value.downloading || state.value.ready) { if (manual) show(); return }
-        if (!manual && System.currentTimeMillis() - prefs.getLong("last_check", 0) < 24 * 60 * 60 * 1000L) return
-        prefs.edit().putLong("last_check", System.currentTimeMillis()).apply()
-        state.value = state.value.copy(checking = true, error = null, notice = null, visible = manual)
+        val now = System.currentTimeMillis()
+        val cached = state.value.update
+        if (cached != null) state.value = state.value.copy(badge = notifyFor(cached))
+        if (!manual && prefs.getLong("next", 0) - now in 1L..86_400_000L) return
+        state.value = state.value.copy(checking = true, error = null, notice = null, visible = manual || state.value.visible)
         viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) {
-                val release = JSONObject(getJson("https://api.github.com/repos/$UPDATE_REPOSITORY/releases/latest"))
-                require(!release.optBoolean("draft") && !release.optBoolean("prerelease")) { "尚无正式更新。" }
-                val assets = release.getJSONArray("assets")
-                val manifestAsset = (0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.optString("name") == "update.json" }
-                    ?: throw IllegalStateException("当前正式版尚未提供在线更新清单。")
-                val url = manifestAsset.getString("browser_download_url")
-                require(trustedUpdateUrl(url)) { "更新清单地址无效。" }
-                val raw = getJson(url)
-                parseUpdateManifest(raw, Build.SUPPORTED_ABIS.toList(), Build.VERSION.SDK_INT, BuildConfig.VERSION_CODE.toLong())
-            } }.onSuccess { update ->
-                prefs.edit().putLong("last_check", System.currentTimeMillis()).apply()
-                state.value = state.value.copy(checking = false, update = update, visible = manual || update != null, notice = if (update == null) "当前已是最新版，或暂无兼容的更新包。" else null)
-            }.onFailure { error -> state.value = state.value.copy(checking = false, error = "检查更新失败：${error.message ?: "无法连接 GitHub，请重试。"}", visible = manual) }
+            try {
+                val update = withContext(Dispatchers.IO) {
+                    val sources = listOf("$UPDATE_BASE/stable.json",
+                        "https://raw.githubusercontent.com/$UPDATE_REPOSITORY/update-feed/android/stable.json")
+                    var last: Exception? = null
+                    for (source in sources) {
+                        try {
+                            val update = parse(getJson(source))
+                            check(cached == null || (update != null && update.versionCode >= cached.versionCode))
+                            return@withContext update
+                        } catch (e: Exception) { last = e }
+                    }
+                    throw requireNotNull(last)
+                }
+                prefs.edit().putLong("next", System.currentTimeMillis() + nextCheckDelay(0))
+                    .putInt("failures", 0).putString("manifest", update?.manifest).apply()
+                state.value = state.value.copy(checking = false, update = update, badge = update?.let(::notifyFor) ?: false,
+                    notice = if (update == null) "已是最新版本" else null)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (e: Exception) {
+                val failures = (prefs.getInt("failures", 0) + 1).coerceAtMost(5)
+                prefs.edit().putLong("next", System.currentTimeMillis() + nextCheckDelay(failures)).putInt("failures", failures).apply()
+                state.value = state.value.copy(checking = false, error = when (e.message) {
+                    "新版本暂不支持此设备。", "更新清单签名不匹配。" -> e.message
+                    else -> "暂时无法确认最新版本，请稍后重试。"
+                })
+            }
         }
     }
 
@@ -92,22 +135,28 @@ class AppUpdateModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun download() {
+    fun download(fallback: Boolean = false) {
         val update = state.value.update ?: return
-        if (state.value.downloading) return
-        viewModelScope.launch {
+        if (state.value.downloading || state.value.checking || state.value.ready || !update.signed) return
+        state.value = state.value.copy(downloading = true, error = null, progress = 0f)
+        monitor = viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     prefs.getLong("download_id", -1).takeIf { it != -1L }?.let { downloads.remove(it) }
                     apk.parentFile?.mkdirs(); apk.delete()
-                    val request = DownloadManager.Request(Uri.parse(update.asset.url)).setTitle("TransDot ${update.versionName}")
+                    check(apk.parentFile!!.usableSpace > update.asset.size + 4 * 1024 * 1024) { "可用空间不足。" }
+                    val url = if (fallback) update.asset.url else "$UPDATE_BASE/${update.versionName}/${update.asset.url.substringAfterLast('/')}"
+                    val request = DownloadManager.Request(Uri.parse(url)).setTitle("TransDot ${update.versionName}")
                         .setDescription("下载应用更新").setMimeType("application/vnd.android.package-archive")
                         .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                         .setDestinationUri(Uri.fromFile(apk))
-                    val id = downloads.enqueue(request)
-                    prefs.edit().putString("manifest", update.manifest).putLong("download_id", id).commit()
+                    synchronized(enqueueLock) {
+                        coroutineContext.ensureActive()
+                        val id = downloads.enqueue(request)
+                        prefs.edit().putBoolean("fallback", fallback).putString("manifest", update.manifest).putLong("download_id", id).apply()
+                    }
                 }
-            }.onSuccess { observeDownload() }.onFailure { state.value = state.value.copy(error = "无法开始下载：${it.message}") }
+            }.onSuccess { observeDownload() }.onFailure { if (it !is kotlinx.coroutines.CancellationException) state.value = state.value.copy(downloading = false, error = "无法开始下载：${it.message}") }
         }
     }
 
@@ -125,11 +174,11 @@ class AppUpdateModel(application: Application) : AndroidViewModel(application) {
                             check(status != DownloadManager.STATUS_FAILED) { "下载失败，请检查网络后重试。" }
                             val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
                             val bytes = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                            state.value = state.value.copy(progress = if (total > 0) (bytes.toFloat() / total).coerceIn(0f,1f) else 0f)
-                            status == DownloadManager.STATUS_SUCCESSFUL
+                            (status == DownloadManager.STATUS_SUCCESSFUL) to (if (total > 0) (bytes.toFloat() / total).coerceIn(0f,1f) else 0f)
                         }
                     }
-                    if (complete) {
+                    state.value = state.value.copy(progress = complete.second)
+                    if (complete.first) {
                         withContext(Dispatchers.IO) { verifyApk(requireNotNull(state.value.update)) }
                         state.value = state.value.copy(downloading = false, ready = true, progress = 1f)
                         break
@@ -137,7 +186,12 @@ class AppUpdateModel(application: Application) : AndroidViewModel(application) {
                     delay(700)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (error: Exception) { state.value = state.value.copy(downloading = false, ready = false, error = error.message ?: "更新包校验失败。") }
+            catch (error: Exception) {
+                val retry = !prefs.getBoolean("fallback", false)
+                cancelDownload()
+                if (retry) download(fallback = true)
+                else state.value = state.value.copy(error = error.message ?: "更新包校验失败。")
+            }
         }
     }
 
@@ -157,9 +211,26 @@ class AppUpdateModel(application: Application) : AndroidViewModel(application) {
         require(oldSignatures.isNotEmpty() && oldSignatures == newSignatures) { "更新包签名与当前安装版本不一致，无法覆盖升级。" }
     }
 
-    fun install(context: Context, transferBusy: Boolean) {
-        if (!state.value.ready) return
-        if (transferBusy) { state.value = state.value.copy(error = "请等待当前传输完成后再安装更新。"); return }
+    fun install(context: Context) {
+        if (!state.value.ready || state.value.checking) return
+        val update = state.value.update ?: return
+        state.value = state.value.copy(checking = true, error = null, notice = null)
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { verifyApk(update) }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                cancelDownload()
+                state.value = state.value.copy(error = "安装包已失效，请重新下载。")
+                return@launch
+            } finally { state.value = state.value.copy(checking = false) }
+            if (state.value.visible && context is android.app.Activity && !context.isFinishing && !context.isDestroyed)
+                openInstaller(context)
+        }
+    }
+
+    private fun openInstaller(context: Context) {
+        if (transferBusy) { state.value = state.value.copy(error = "请先完成传输并处理草稿。"); return }
         runCatching {
             if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
                 state.value = state.value.copy(notice = "请允许安装此来源的应用，返回后点击继续安装。")
@@ -170,7 +241,15 @@ class AppUpdateModel(application: Application) : AndroidViewModel(application) {
             }
         }.onFailure { state.value = state.value.copy(error = "无法打开安装界面：${it.message}") }
     }
-    fun cancelDownload() { monitor?.cancel(); prefs.getLong("download_id", -1).takeIf { it != -1L }?.let { downloads.remove(it) }; apk.delete(); prefs.edit().remove("download_id").apply(); state.value = state.value.copy(downloading = false, ready = false, progress = 0f) }
+    fun cancelDownload() {
+        monitor?.cancel()
+        val id = synchronized(enqueueLock) {
+            prefs.getLong("download_id", -1).also { prefs.edit().remove("download_id").apply() }
+        }
+        if (id != -1L) runCatching { downloads.remove(id) }
+        apk.delete()
+        state.value = state.value.copy(downloading = false, ready = false, progress = 0f)
+    }
     fun show() { state.value = state.value.copy(visible = true) }
     fun dismiss() { state.value = state.value.copy(visible = false) }
 }

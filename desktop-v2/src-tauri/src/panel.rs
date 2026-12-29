@@ -296,6 +296,7 @@ pub async fn panel_action(window: WebviewWindow, app: AppHandle, state: tauri::S
     let panel = app.state::<Panel>();
     match action.as_str() {
         "state" => {}
+        "update-busy" | "update-idle" => super::updates::activity(action == "update-busy"),
         "ready" => panel.0.lock().map_err(|e| e.to_string())?.ready = true,
         "light" | "dark" => {
             let dark = action == "dark";

@@ -65,8 +65,9 @@ fun LanTransferScreen(
     modifier: Modifier = Modifier,
 ) {
     val updateModel = LocalAppUpdate.current
-    androidx.compose.runtime.SideEffect { updateModel?.transferBusy = state.items.any { it.status == LanTransferStatus.Transferring } }
     val busy = state.items.any { it.status == LanTransferStatus.Transferring || it.status == LanTransferStatus.Queued }
+    androidx.compose.runtime.SideEffect { updateModel?.lanBusy = busy }
+    androidx.compose.runtime.DisposableEffect(updateModel) { onDispose { updateModel?.lanBusy = false } }
     var exitRequested by rememberSaveable { mutableStateOf(false) }
     fun leave() { if (busy) exitRequested = true else onBack() }
     BackHandler { leave() }

@@ -7,6 +7,7 @@
   ],
   "permissions": [
     "core:default",
+    "allow-app-update",
     "allow-get-settings",
     "allow-configure-server",
     "allow-configure-shortcut",

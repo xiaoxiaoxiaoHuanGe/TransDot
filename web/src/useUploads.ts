@@ -60,6 +60,7 @@ export function useUploads(
   handleAuthError: (error: unknown) => boolean,
   setErrorMessage: (message: string) => void,
 ) {
+  const [preparing, setPreparing] = useState(0)
   const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([])
   const [pasteDuplicates, setPasteDuplicates] = useState<{ fresh: File[], repeated: File[] } | null>(null)
   const uploadedFileFingerprintCountsRef = useRef<Map<string, number>>(new Map())
@@ -154,6 +155,7 @@ export function useUploads(
     }
     setErrorMessage('')
     files.forEach(registerFileFingerprint)
+    setPreparing(n => n + 1)
     try {
       const batch = await request<UploadBatch>('/api/v1/upload-batches', {
         method: 'POST', signal,
@@ -180,7 +182,7 @@ export function useUploads(
       if (signal.aborted) return
       files.forEach(unregisterFileFingerprint)
       if (!handleAuthError(error)) setErrorMessage(uploadErrorMessage(error))
-    }
+    } finally { setPreparing(n => n - 1) }
   }, [handleAuthError, performUpload, registerFileFingerprint, unregisterFileFingerprint, setErrorMessage])
 
   const handleFileInput = (event: ChangeEvent<HTMLInputElement>) => {
@@ -206,5 +208,5 @@ export function useUploads(
   }
 
   const dismissUpload = (id: string) => setPendingUploads(items => items.filter(item => item.id !== id || item.status !== 'failed'))
-  return { pendingUploads, dismissUpload, performUpload, uploadSelectedFiles, handlePaste, handleFileInput, pasteDuplicates, setPasteDuplicates }
+  return { preparing, pendingUploads, dismissUpload, performUpload, uploadSelectedFiles, handlePaste, handleFileInput, pasteDuplicates, setPasteDuplicates }
 }

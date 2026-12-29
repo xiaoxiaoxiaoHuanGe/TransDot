@@ -6,6 +6,7 @@ fn main() {
     tauri_build::try_build(
         tauri_build::Attributes::new().app_manifest(
             tauri_build::AppManifest::new().commands(&[
+                "app_update",
                 "get_settings",
                 "configure_server",
                 "configure_shortcut",

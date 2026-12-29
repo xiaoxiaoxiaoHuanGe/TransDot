@@ -3,6 +3,7 @@ import { fileExtension, formatBytes, type TimelineMessage } from './messages'
 import { ThemeSwitch } from './ThemeSwitch'
 import { mergeTimeline as mergeMessages, orderTimeline, reconcilePage, replaceRevision } from './timeline'
 import { ApiError, request, isAbort, httpStatusTooManyRequests } from './api'
+import { useWebUpdate } from './useWebUpdate'
 import { useUploads, type PendingUpload } from './useUploads'
 import { ActionMenu, Glyph, SearchExcerpt, TrashIcon } from './TimelineTools'
 import { lazy, memo, Suspense, DragEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -1098,7 +1099,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     }
   }
 
-  const { pendingUploads, dismissUpload, performUpload, uploadSelectedFiles, handlePaste, handleFileInput,
+  const { preparing, pendingUploads, dismissUpload, performUpload, uploadSelectedFiles, handlePaste, handleFileInput,
     pasteDuplicates, setPasteDuplicates } = useUploads(acceptCreatedMessage, handleAuthError, setErrorMessage)
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
@@ -1202,8 +1203,13 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     return () => window.removeEventListener('keydown', cancel)
   }, [confirming, deleting])
 
+  const available = useWebUpdate()
+  const [lanBusy, setLanBusy] = useState(false)
+  const safeToRefresh = available && !draft && !editing && !sending && !lanOpen && !lanBusy &&
+    !preparing && !pendingUploads.length && !pasteDuplicates && !batchDownloading && !viewer &&
+    !deviceNameOpen && !deleting && !confirming && !searchOpen && !selecting && !downloadSelectionOpen
   return (<>
-    <LanTransferView visible={lanOpen} standbyEnabled={lanDiscovery && authSession.authorization_mode === 'trusted'}
+    <LanTransferView onBusy={setLanBusy} visible={lanOpen} standbyEnabled={lanDiscovery && authSession.authorization_mode === 'trusted'}
       temporary={temporary} onOpen={() => setLanOpen(true)} onBack={() => setLanOpen(false)} />
     <div
       className="timeline-shell"
@@ -1267,6 +1273,10 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
 
       <main className="timeline-main">
         <section ref={timelineListRef} className="timeline-list" aria-live="polite" onScroll={handleTimelineScroll}>
+          {safeToRefresh && <div className="history-notice" role="status">
+            <span>网页有新版本</span>
+            <button type="button" className="batch-action" onClick={() => { if (!composerInput.current?.value) window.location.reload() }}>刷新</button>
+          </div>}
           {!temporary && history && !history.allowed && <div className="history-notice" role="status"><span>{history.status === 'pending' ? '已向手机申请，等待同意' : history.status === 'rejected' ? '手机已拒绝申请，更早的消息需重新授权' : '更早的消息需经手机授权'}</span><button className="batch-action" disabled={historyBusy || history.status === 'pending'} onClick={() => void requestHistory()}>申请查看历史</button></div>}
           {nextBefore && (
             <button className="load-older" type="button" onClick={() => void loadOlder()} disabled={loadingOlder}>

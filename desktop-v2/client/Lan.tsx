@@ -153,7 +153,7 @@ export function Lan({ active, background, onBack, onReceived }: {
     }
   }
   return (
-    <section className="lan"
+    <section className="lan" data-update-busy={busy || state.items.some(item => item.status === 'queued')}
       onDragOver={event => { event.preventDefault(); if (event.dataTransfer.types.includes('Files')) setDrag(true) }}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrag(false) }}
       onDrop={event => { event.preventDefault(); event.stopPropagation(); setDrag(false); add(Array.from(event.dataTransfer.files)) }}>

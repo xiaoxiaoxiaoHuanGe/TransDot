@@ -1,0 +1,10 @@
+# Include ONLY in the official tdot.eyyy.top server block.
+location ^~ /updates/ {
+    root /www/sites/tdot.eyyy.top;
+    if ($uri !~ "^/updates/(android|windows)/(stable[.]json|[0-9]+[.][0-9]+[.][0-9]+/TransDot[-_A-Za-z0-9.]+[.](exe|apk))$") { return 404; }
+    limit_except GET { deny all; }
+    autoindex off;
+    add_header Cache-Control "no-cache" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    try_files $uri =404;
+}

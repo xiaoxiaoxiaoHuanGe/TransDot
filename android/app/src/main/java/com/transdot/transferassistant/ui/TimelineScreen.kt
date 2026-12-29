@@ -1,6 +1,7 @@
 package com.transdot.transferassistant.ui
 
 import android.Manifest
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -235,7 +236,9 @@ fun TimelineScreen(
     onOpenLanTransfer: () -> Unit,
 ) {
     val updateModel = LocalAppUpdate.current
-    androidx.compose.runtime.SideEffect { updateModel?.transferBusy = state.isUploading || state.downloadMessageId != null }
+    androidx.compose.runtime.SideEffect { updateModel?.timelineBusy = state.isUploading || state.downloadMessageId != null || state.draft.isNotEmpty() || state.isSending || state.editing != null
+    }
+    androidx.compose.runtime.DisposableEffect(updateModel) { onDispose { updateModel?.timelineBusy = false } }
     val context = LocalContext.current
     var settingsSheet by remember { mutableStateOf(false) }
     var browserDevicesSheet by remember { mutableStateOf(false) }
@@ -985,11 +988,17 @@ internal fun TimelineTopBar(
             contentDescription = "搜索消息",
             onClick = onSearch,
         )
-        AppIconButton(
-            iconRes = R.drawable.ic_settings,
-            contentDescription = "打开设置",
-            onClick = onSettings,
-        )
+        val update = LocalAppUpdate.current?.uiState?.collectAsStateWithLifecycle()?.value
+        Box {
+            val badge = update?.badge == true || update?.ready == true
+            AppIconButton(
+                iconRes = R.drawable.ic_settings,
+                contentDescription = if (badge) "打开设置，有更新" else "打开设置",
+                onClick = onSettings,
+            )
+            if (badge) Box(Modifier.align(Alignment.TopEnd).padding(5.dp).size(7.dp)
+                .background(androidx.compose.material3.MaterialTheme.colorScheme.primary, androidx.compose.foundation.shape.CircleShape))
+        }
     }
 }
 

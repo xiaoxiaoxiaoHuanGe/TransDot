@@ -16,6 +16,7 @@ mod session_profile;
 mod panel;
 mod downloads;
 mod clipboard;
+mod updates;
 
 const DEFAULT_SHORTCUT: &str = "Ctrl+Alt+T";
 // Both windows may share the same WebView2 environment. Keep their arguments
@@ -347,7 +348,7 @@ fn open_settings(app: &AppHandle) -> Result<(), String> {
         .additional_browser_args(BROWSER_ARGS)
         .title("TransDot · 设置")
         .theme(panel::dark_mode(app).map(|dark| if dark {tauri::Theme::Dark} else {tauri::Theme::Light}))
-        .inner_size(434.0, 490.0)
+        .inner_size(434.0, 566.0)
         .min_inner_size(360.0, 420.0)
         .on_navigation(|url| matches!(url.as_str(),
             "http://tauri.localhost/index.html" | "https://tauri.localhost/index.html" |
@@ -434,7 +435,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             clipboard::manual_copy_image, clipboard::manual_copy_text,
-            get_settings, configure_server, configure_shortcut, set_preference, copy_text, copy_image_png,
+            updates::app_update, get_settings, configure_server, configure_shortcut, set_preference, copy_text, copy_image_png,
             clipboard_enabled, receiver_diagnostic, panel::panel_action,
             downloads::lan_begin, downloads::lan_append, downloads::lan_finish,
             downloads::lan_abort, downloads::lan_open_folder, downloads::lan_received
@@ -470,12 +471,13 @@ fn main() {
             let auto = CheckMenuItem::with_id(app, "auto", "开机启动", auto_enabled, true, None::<&str>)?;
             let setup = MenuItem::with_id(app, "setup", "更换服务器", true, None::<&str>)?;
             let shortcut_settings = MenuItem::with_id(app, "shortcut_settings", "快捷键设置…", true, None::<&str>)?;
+            let update = MenuItem::with_id(app, "updates", "检查更新…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "完全退出", true, None::<&str>)?;
             let daily_separator = PredefinedMenuItem::separator(app)?;
             let exit_separator = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(
                 app,
-                &[&open, &quick, &toggle, &auto, &daily_separator, &setup, &shortcut_settings, &exit_separator, &quit],
+                &[&open, &quick, &toggle, &auto, &daily_separator, &setup, &shortcut_settings, &update, &exit_separator, &quit],
             )?;
             app.manage(Switches { copy: toggle.clone(), startup: auto.clone() });
             TrayIconBuilder::new()
@@ -494,6 +496,17 @@ fn main() {
                         let current = app.autolaunch().is_enabled().unwrap_or(false);
                         let _ = change_preference(app, "autoStart", !current);
                     }
+                    "updates" => {
+                        if let Some(w) = app.get_webview_window("remote") { panel::dismiss(&w); }
+                        let existing = app.get_webview_window("settings");
+                        if existing.is_none() {
+                            updates::CHECK_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                        let _ = open_settings(app);
+                        if let Some(w) = existing {
+                            let _ = w.eval("window.requestUpdateCheck?.()");
+                        }
+                    }
                     "setup" | "shortcut_settings" => {
                         if let Some(w) = app.get_webview_window("remote") { panel::dismiss(&w); }
                         let _ = open_settings(app);
@@ -511,6 +524,7 @@ fn main() {
                     }
                 })
                 .build(app)?;
+            updates::start(handle.clone(), update);
             let hidden = std::env::args().any(|arg| arg == "--hidden");
             if initial.server_url.is_empty() {
                 open_settings(handle).map_err(std::io::Error::other)?;

@@ -77,6 +77,18 @@ input:focus-visible,button:focus-visible{outline:2px solid #5590f1;outline-offse
     </label>
     <output id="preferenceStatus" role="alert"></output>
   </section>
+  <section class="group">
+    <div class="line"><h2>TransDot <small id="version"></small></h2><button id="check" class="secondary">检查更新</button></div>
+    <output id="updateStatus" aria-live="polite"></output>
+    <div id="release" hidden>
+      <strong id="updateTitle"></strong>
+      <p id="notes" style="white-space:pre-line;overflow-wrap:anywhere"></p>
+      <button id="apply"></button>
+      <button id="pause" class="secondary" hidden>暂停</button>
+      <button id="defer" class="secondary">稍后提醒</button>
+      <button id="skip" class="secondary">跳过此版本</button>
+    </div>
+  </section>
 </main>
 <script>
 const invoke=(name,args)=>window.__TAURI_INTERNALS__.invoke(name,args)
@@ -164,6 +176,51 @@ document.addEventListener('keydown',event=>{
   const parts=[event.ctrlKey&&'Ctrl',event.altKey&&'Alt',event.shiftKey&&'Shift',event.metaKey&&'Super',key]
   void save(parts.filter(Boolean).join('+'))
 },true)
+let updating=false
+let known
+function renderUpdate(info,manual=false){
+  known=info
+  el('version').textContent='v'+info.Current
+  const available=!!info.Version && (manual || info.Notify || info.Ready)
+  el('release').hidden=!available
+  el('notes').textContent=available?info.Notes:''
+  el('updateTitle').textContent=available?'TransDot '+info.Version:''
+  el('apply').textContent=info.Ready?'退出并安装':'下载更新 · '+(info.Size/1048576).toFixed(1)+' MiB'
+  el('defer').hidden=el('skip').hidden=info.Ready
+  report('updateStatus',info.Error || (manual && !available?'已是最新版本':''),!!info.Error)
+}
+async function update(action){
+  if(updating)return
+  updating=true
+  const download=action==='download'
+  for(const id of ['check','apply','defer','skip'])el(id).disabled=true
+  el('pause').hidden=!download
+  if(action==='check')report('updateStatus','正在检查更新…')
+  if(download)report('updateStatus','正在连接…')
+  try{
+    const info=await invoke('app_update',{action})
+    renderUpdate(info,!['status','skip','later'].includes(action))
+    if(action==='check' && info.Version)el('release').scrollIntoView({block:'nearest'})
+  }catch(e){report('updateStatus',String(e),true)}
+  finally{
+    updating=false
+    for(const id of ['check','apply','defer','skip'])el(id).disabled=false
+    el('pause').hidden=true
+  }
+}
+window.updateProgress=p=>report('updateStatus',p===100?'正在校验安装包…':'正在下载 · '+p+'%')
+window.refreshUpdate=()=>void update('status')
+window.requestUpdateCheck=async()=>{
+  for(let i=0;updating && i<50;i++)await new Promise(resolve=>setTimeout(resolve,100))
+  await update('check')
+}
+el('pause').onclick=()=>invoke('app_update',{action:'cancel'})
+el('check').onclick=()=>update('check')
+el('apply').onclick=()=>update(known.Ready?'install':'download')
+el('skip').onclick=()=>update('skip')
+el('defer').onclick=()=>update('later')
+window.addEventListener('tdot-settings',window.refreshUpdate)
+window.refreshUpdate()
 </script>
 </body>
 </html>

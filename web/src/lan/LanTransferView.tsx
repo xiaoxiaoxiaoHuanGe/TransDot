@@ -37,6 +37,7 @@ export type LanTransferViewProps = {
   standbyEnabled?: boolean
   temporary?: boolean
   onOpen?(): void
+  onBusy?(value: boolean): void
   createPeer?: (standby: boolean) => LanPeerLike
   directoryStore?: DirectoryStoreLike
   chooseDirectory?: () => Promise<DirectoryHandle>
@@ -61,7 +62,7 @@ export function LanTransferView({
   visible = true,
   standbyEnabled = false,
   temporary = false,
-  onOpen,
+  onOpen, onBusy,
   createPeer = createDefaultPeer,
   directoryStore = defaultDirectoryStore,
   chooseDirectory = defaultChooseDirectory,
@@ -74,6 +75,8 @@ export function LanTransferView({
   const [selectionError, setSelectionError] = useState('')
   const [downloads, setDownloads] = useState<BrowserDownloadSink>()
   const [dismissed, setDismissed] = useState('')
+  const busy = peerState.status === 'transferring' || peerState.items.some(item => item.status === 'queued')
+  useEffect(() => { onBusy?.(busy) }, [busy, onBusy])
   const enabled = visible || (standbyEnabled && !temporary)
 
   useEffect(() => {

@@ -3,8 +3,8 @@
 <p align="center">自托管的跨设备时间线。在手机、Windows 和网页之间传文字、图片和文件。</p>
 
 <p align="center">
-  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.2"><img alt="Android 1.9.2" src="https://img.shields.io/badge/Android-1.9.2-1858D0?style=flat-square"></a>
-  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.4"><img alt="Windows 2.5.4" src="https://img.shields.io/badge/Windows-2.5.4-1858D0?style=flat-square"></a>
+  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.3"><img alt="Android 1.9.3" src="https://img.shields.io/badge/Android-1.9.3-1858D0?style=flat-square"></a>
+  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.5"><img alt="Windows 2.5.5" src="https://img.shields.io/badge/Windows-2.5.5-1858D0?style=flat-square"></a>
   <img alt="Android 6.0+" src="https://img.shields.io/badge/Android-6.0%2B-526273?style=flat-square">
   <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-526273?style=flat-square">
 </p>
@@ -24,13 +24,21 @@
 
 | 平台 | 安装包 | 适用设备 |
 | --- | --- | --- |
-| Android 1.9.2 | [ARM64 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.2/TransDot-v1.9.2-arm64-v8a.apk) · [通用 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.2/TransDot-v1.9.2-universal.apk) | Android 6.0 及以上。现代 ARM64 手机优先选 ARM64，不确定时用通用包 |
-| Windows 2.5.4 | [x64 安装程序](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v2.5.4/TransDot_2.5.4_x64-setup.exe) | Windows 10 / 11 x64，需要 WebView2 运行时 |
+| Android 1.9.3 | [ARM64 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.3/TransDot-v1.9.3-arm64-v8a.apk) · [通用 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.3/TransDot-v1.9.3-universal.apk) | Android 6.0 及以上。现代 ARM64 手机优先选 ARM64，不确定时用通用包 |
+| Windows 2.5.5 | [x64 安装程序](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v2.5.5/TransDot_2.5.5_x64-setup.exe) | Windows 10 / 11 x64，需要 WebView2 运行时 |
 | Web 与 Go | [部署说明](docs/USAGE.md) | 用 Docker Compose 部署，浏览器直接访问自己的 HTTPS 地址 |
 
-**已安装的用户**先备份并更新服务端，再刷新网页。Android 使用原签名覆盖安装，或在「设置」中检查更新。Windows 先完成传输、保存未发送的草稿，在托盘选「完全退出」，再安装到原目录。沿用原服务器和用户资料时，仍有效的配对与设置会保留。
+### 检查更新
 
-[Android 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.2) · [Windows 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.4)
+- **Android** 在设置或未配对的连接页点「检查更新」。选择下载后可以继续使用，校验完成再点「立即安装」，按系统提示确认。旧版仍可通过 GitHub 的 update.json 升级。
+- **Windows** 从 2.5.4 及更早版本升级时，请保存草稿、完成传输，从托盘完全退出后将上方安装程序安装到原目录。自 2.5.5 起，可在托盘或桌面设置中检查更新、暂停或继续下载，再选择「退出并安装」。
+- **Web** 在页面空闲且没有未发送的草稿时提示刷新。只有点击「刷新」才会重新加载。
+
+Android 和 Windows 通常每 24 小时自动检查一次，失败后逐步延长重试间隔，手动检查不受间隔限制。可以稍后提醒（72 小时）或跳过本次版本。更新使用独立于配对服务器的官方站点和 GitHub 备用源。两端分别验证签名清单和安装包摘要，Android 还核对包名、版本和应用签名。
+
+自行部署时，先备份并更新服务端，再刷新网页或升级客户端。沿用原服务器和用户资料可保留有效的配对和设置。维护者可查看[双源发布与恢复步骤](updates/OPERATIONS.md)。
+
+[Android 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.3) · [Windows 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.5)
 
 > [!IMPORTANT]
 > 常规升级使用 `sh docker/update.sh`，先确认宿主机上的改动已妥善保存。请勿运行 `docker compose down -v` 或 `sh docker/reset.sh RESET`，这些命令会删除数据卷。详见[备份与恢复](docker/README.md)。

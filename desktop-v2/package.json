@@ -1,10 +1,10 @@
 {
   "name": "transdot-desktop-tauri",
-  "version": "2.5.4",
+  "version": "2.5.5",
   "private": true,
   "description": "TransDot Windows clipboard history and quick send",
   "scripts": {
-    "icons": "node scripts/make-icons.mjs",
+    "icons": "node scripts/make-icons.mjs && node scripts/build-updater.mjs",
     "client": "tsc --noEmit && node scripts/build-client.mjs",
     "dev": "npm run icons && npm run client && tauri dev",
     "build": "npm run icons && npm run client && tauri build",

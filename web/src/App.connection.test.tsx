@@ -400,3 +400,25 @@ it('opens search from the keyboard and can leave a search context for the latest
   expect(container.textContent).toContain('最新消息')
   expect(container.textContent).not.toContain('历史内容')
 })
+
+it('waits for initial render and hides the new shell prompt while drafting', async () => {
+  const script = document.createElement('script')
+  script.type = 'application/x-test'
+  script.setAttribute('src', '/assets/index-old.js')
+  document.head.append(script)
+  try {
+    routes['/'] = () => new Response('<script type="module" src="/assets/index-new.js"></script>', { headers: { 'Content-Type': 'text/html' } })
+    await render()
+    expect(paths).not.toContain('/')
+    await advance(8100)
+    expect(container.textContent).toContain('网页有新版本')
+    const input = container.querySelector('textarea')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '草稿')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.textContent).not.toContain('网页有新版本')
+    await advance(10000)
+    expect(paths.filter(p => p === '/')).toHaveLength(1)
+  } finally { script.remove() }
+})

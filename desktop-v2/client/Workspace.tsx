@@ -302,6 +302,7 @@ export function Workspace({
       : undefined
   return (
     <div
+      data-update-busy={!!(uploads.preparing || uploads.tasks.length || downloading || copying || busyOverlay)}
       className={'workspace' + (quick ? ' compact' : '')}
       onPaste={(event) => {
         if (busyOverlay || shownLan) return
