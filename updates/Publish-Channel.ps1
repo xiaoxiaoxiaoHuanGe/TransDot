@@ -26,8 +26,12 @@ function Invoke-FeedHost([string]$Command){
  if($LASTEXITCODE){throw 'Update host operation failed'}
 }
 function Send-FeedFile($Name,$Destination){
- & scp -q -o BatchMode=yes (Join-Path $Directory $Name) "mydesk-server:$Destination"
- if($LASTEXITCODE){throw 'Upload failed'}
+ for($attempt=1;$attempt -le 3;$attempt++){
+  & scp -q -o BatchMode=yes -o ServerAliveInterval=10 -o ConnectTimeout=15 (Join-Path $Directory $Name) "mydesk-server:$Destination"
+  if($LASTEXITCODE -eq 0){return}
+  if($attempt -lt 3){Start-Sleep -Seconds (2*$attempt)}
+ }
+ throw 'Upload failed after three attempts'
 }
 if($Platform -eq 'android'){
  $names=@("TransDot-v$Version-arm64-v8a.apk","TransDot-v$Version-universal.apk")
@@ -38,7 +42,7 @@ if($Platform -eq 'android'){
 }
 if($Publish){
  $who=Invoke-FeedGh api user --jq .login
- $access=Invoke-FeedGh repo view $repo --json nameWithOwner,viewerPermission | ConvertFrom-Json
+ $access=Invoke-FeedGh repo view $repo --json 'nameWithOwner,viewerPermission' | ConvertFrom-Json
  if($who -ne 'xiaoxiaoxiaoHuanGe' -or $access.nameWithOwner -ne $repo -or $access.viewerPermission -notin 'ADMIN','WRITE','MAINTAIN'){throw 'Wrong repository or account'}
  $release=Invoke-FeedGh api "repos/$repo/releases/tags/$tag" | ConvertFrom-Json
  if($release.draft -or $release.prerelease -or $release.tag_name -cne $tag){throw 'Stable release required'}
