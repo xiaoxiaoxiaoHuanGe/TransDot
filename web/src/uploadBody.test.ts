@@ -22,3 +22,11 @@ test('a legacy ticket and a thumbnail still send a raw body', () => {
     expect(headers.mock.calls).toEqual([['Content-Type', mime]])
   }
 })
+
+test('300 MiB document remains within the proxy body limit', () => {
+  const file = new File([], 'large.html', { type: 'text/html' })
+  Object.defineProperty(file, 'size', { value: 300 * 1024 * 1024 })
+  const headers = vi.fn()
+  expect(prepareUpload(file, file.type, 'multipart', headers)).toBe(file)
+  expect(headers.mock.calls).toEqual([['Content-Type', 'text/html']])
+})

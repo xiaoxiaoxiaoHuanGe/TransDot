@@ -375,12 +375,12 @@ export function Workspace({
                   {task.error ? (
                     <small className="danger">{task.error}</small>
                   ) : (
-                    <progress value={task.progress} max="100" />
+                    task.progress === 100 ? <small>等待服务器确认</small> : <progress aria-label="上传进度" value={task.progress} max="100" />
                   )}
                 </div>
                 {task.error && (
                   <>
-                    <Tool icon={RefreshCw} label="重试上传" onClick={() => void uploads.retry(task)} />
+                    {task.canRetry !== false && <Tool icon={RefreshCw} label="重试上传" onClick={() => void uploads.retry(task)} />}
                     <Tool
                       icon={X}
                       label="移除失败任务"

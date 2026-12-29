@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.transdot.transferassistant.data.DownloadDestinations
 import com.transdot.transferassistant.data.DownloadDocument
 import com.transdot.transferassistant.data.DownloadPlan
+import com.transdot.transferassistant.data.MAX_UPLOAD_BYTES
 import com.transdot.transferassistant.data.MessageContext
 import com.transdot.transferassistant.data.RealtimeConnection
 import com.transdot.transferassistant.data.SessionStore
@@ -209,17 +210,27 @@ class TimelineViewModel(
                     return@onFailure
                 }
                 val unfinished = mutableUiState.value.uploads.filter { it.uploadId in ids && it.state != "complete" }
+                val oversized = unfinished.any { it.totalBytes > MAX_UPLOAD_BYTES }
                 val failed = unfinished.mapIndexed { index, item ->
+                    if (oversized) {
+                        val tooLarge = item.totalBytes > MAX_UPLOAD_BYTES
+                        return@mapIndexed item.copy(
+                            state = "failed", canRetry = !tooLarge,
+                            error = if (tooLarge) "单个文件不能超过 300 MiB。" else "本批次中断，尚未发送",
+                        )
+                    }
                     val reason = if (item.state == "queued" && index > 0) "本批次中断，尚未发送"
                                  else item.error ?: failure.message ?: "上传失败"
-                    item.copy(state = "failed", error = reason)
+                    val canRetry = (failure as? TimelineFailure.Invalid)?.canRetry != false ||
+                        (item.state == "queued" && index > 0)
+                    item.copy(state = "failed", error = reason, canRetry = canRetry)
                 }
                 notifier.uploadFinished(uris.size - failed.size, failed.size)
                 mutableUiState.update {
                     it.copy(
                         isUploading = false,
                         uploads = it.uploads.filterNot { item -> item.uploadId in ids } + failed,
-                        retryUploadUris = it.retryUploadUris + failed.associate { item ->
+                        retryUploadUris = it.retryUploadUris + failed.filter { item -> item.canRetry }.associate { item ->
                             item.uploadId to uris[requireNotNull(item.sourceIndex)]
                         },
                     )
@@ -235,7 +246,7 @@ class TimelineViewModel(
 
     fun dismissUpload(uploadId: String) {
         mutableUiState.update { state ->
-            if (uploadId !in state.retryUploadUris) return@update state
+            if (state.uploads.none { it.uploadId == uploadId && it.state == "failed" }) return@update state
             state.copy(
                 uploads = state.uploads.filterNot { it.uploadId == uploadId },
                 retryUploadUris = state.retryUploadUris - uploadId,

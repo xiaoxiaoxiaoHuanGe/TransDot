@@ -407,7 +407,7 @@ internal fun UploadCard(
                 Text(upload.filename, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                 if (failed) {
                     TextButton(onClick = onDismiss) { Text("移除", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    TextButton(onClick = onRetry, enabled = retryEnabled) { Text("重试") }
+                    if (upload.canRetry) TextButton(onClick = onRetry, enabled = retryEnabled) { Text("重试") }
                 }
             }
             Text(
@@ -416,7 +416,7 @@ internal fun UploadCard(
                     "preparing" -> "准备上传"
                     "complete" -> "上传完成"
                     "failed" -> upload.error ?: "上传失败"
-                    else -> "上传中 ${(upload.bytesSent * 100 / upload.totalBytes.coerceAtLeast(1)).toInt()}%"
+                    else -> if (upload.bytesSent == upload.totalBytes) "等待服务器确认" else "上传中 ${(upload.bytesSent * 100 / upload.totalBytes.coerceAtLeast(1)).toInt()}%"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,

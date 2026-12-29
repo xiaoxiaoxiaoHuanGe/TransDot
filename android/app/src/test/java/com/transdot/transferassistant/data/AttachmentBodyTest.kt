@@ -9,6 +9,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AttachmentBodyTest {
+    @Test fun fullSizeDocumentUsesRawBodyWithoutFormOverhead() {
+        val original = object : okhttp3.RequestBody() {
+            override fun contentLength() = 314_572_800L
+            override fun contentType() = "text/html".toMediaType()
+            override fun writeTo(sink: okio.BufferedSink) = error("unexpected read")
+        }
+        val req = Request.Builder().url("https://example.org/")
+            .putAttachment(original, "multipart", "large.html").build()
+        assertNull(req.header("X-File-Size"))
+        assertSame(original, req.body)
+    }
+
     @Test fun namedHtmlUsesFilePartAndByteLengthOnlyForNewTickets() {
         val bytes = "<p>中文</p>".toByteArray()
         val original = bytes.toRequestBody("text/html".toMediaType())

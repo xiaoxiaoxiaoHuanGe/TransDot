@@ -1,3 +1,4 @@
+import { canRetryUpload, uploadBinary } from '../../web/src/uploadBinary'
 import { useRef, useState } from 'react'
 import { createThumbnail } from '../../web/src/thumbnail'
 import { fileFingerprint, partitionRepeatedFiles } from '../../web/src/transferTools'
@@ -5,33 +6,13 @@ import { api, ApiError, errorText, type Message } from './api'
 import type { Inbox, Alert } from './useInbox'
 
 type Ticket = { upload_id: string; upload_url: string; thumbnail_upload_url?: string; kind: 'image' | 'file' }
-type Task = { file: File; ticket: Ticket; progress: number; error?: string }
+type Task = { file: File; ticket: Ticket; progress: number; error?: string; canRetry?: boolean }
 const maxBatch = 500 * 1024 * 1024
 const maxFile = 300 * 1024 * 1024
 
 function put<T>(url: string, data: Blob, signal: AbortSignal, progress?: (value: number) => void): Promise<T> {
-  return new Promise((resolve, reject) => {
-    if (!/^\/api\/v1\/uploads\/[\w-]+(\/thumbnail)?$/.test(url)) throw new Error('上传地址无效。')
-    signal.throwIfAborted()
-    const request = new XMLHttpRequest()
-    request.open('PUT', url)
-    request.responseType = 'json'
-    request.setRequestHeader('Content-Type', data.type || 'application/octet-stream')
-    request.setRequestHeader('Accept', 'application/json')
-    request.upload.onprogress = (e) => {
-      if (e.lengthComputable) progress?.(Math.round((100 * e.loaded) / e.total))
-    }
-    request.onload = () => {
-      if (request.status >= 200 && request.status < 300) resolve(request.response)
-      else reject(new ApiError(request.status, request.response?.error?.code || '', '上传失败，请重试。'))
-    }
-    request.onerror = () => reject(new Error('网络中断，上传失败。'))
-    request.onabort = () => reject(new Error('上传已取消。'))
-    const cancel = () => request.abort()
-    signal.addEventListener('abort', cancel, { once: true })
-    request.onloadend = () => signal.removeEventListener('abort', cancel)
-    request.send(data)
-  })
+  return uploadBinary<T>(url, data, data.type, signal,
+    (status, code, message) => new ApiError(status, code, message), progress)
 }
 
 export function useUploads(inbox: Inbox, alert: Alert, onSent: () => void) {
@@ -42,7 +23,7 @@ export function useUploads(inbox: Inbox, alert: Alert, onSent: () => void) {
   const active = useRef(new Set<string>())
   const upload = async (task: Task) => {
     const { file, ticket } = task
-    if (active.current.has(ticket.upload_id)) return
+    if (task.canRetry === false || active.current.has(ticket.upload_id)) return
     active.current.add(ticket.upload_id)
     fingerprints.current.add(fileFingerprint(file))
     const update = (props: Partial<Task>) =>
@@ -62,7 +43,7 @@ export function useUploads(inbox: Inbox, alert: Alert, onSent: () => void) {
     } catch (e) {
       fingerprints.current.delete(fileFingerprint(file))
       if (e instanceof ApiError && e.status === 401) inbox.fail(e)
-      else update({ error: errorText(e) })
+      else update({ error: errorText(e), canRetry: !(e instanceof ApiError) || canRetryUpload(e.status, e.code) })
     } finally {
       active.current.delete(ticket.upload_id)
     }
@@ -74,11 +55,11 @@ export function useUploads(inbox: Inbox, alert: Alert, onSent: () => void) {
       return
     }
     if (files.some((f) => f.size > maxFile)) {
-      alert('单个文件不可超过 300 MB。', true)
+      alert('单个文件不可超过 300 MiB。', true)
       return
     }
     if (files.reduce((n, f) => n + f.size, 0) > maxBatch) {
-      alert('单批文件不可超过 500 MB。', true)
+      alert('单批文件不可超过 500 MiB。', true)
       return
     }
     if (paste) {

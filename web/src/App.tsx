@@ -1098,7 +1098,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
     }
   }
 
-  const { pendingUploads, performUpload, uploadSelectedFiles, handlePaste, handleFileInput,
+  const { pendingUploads, dismissUpload, performUpload, uploadSelectedFiles, handlePaste, handleFileInput,
     pasteDuplicates, setPasteDuplicates } = useUploads(acceptCreatedMessage, handleAuthError, setErrorMessage)
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
@@ -1302,7 +1302,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
                 beginEdit={beginEdit} copyMessages={copyMessages} setDeleteTargets={setDeleteTargets} setViewer={setViewer}
               />
               {pendingUploads.map((upload) => (
-                <PendingUploadCard key={upload.id} upload={upload} onRetry={() => void performUpload(upload)} />
+                <PendingUploadCard key={upload.id} upload={upload} onDismiss={() => dismissUpload(upload.id)} onRetry={() => void performUpload(upload)} />
               ))}
             </div>
           )}
@@ -1382,7 +1382,7 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
 
       {dragging && (
         <div className="drop-zone" aria-hidden="true">
-          <div><strong>松开即可上传</strong><span>最多 20 项 · 单批 500 MB</span></div>
+          <div><strong>松开即可上传</strong><span>最多 20 项 · 单批 500 MiB</span></div>
         </div>
       )}
 
@@ -1474,12 +1474,12 @@ function TimelineApp({ authSession, onSessionInvalid, onSessionChanged, onRebind
   </>)
 }
 
-function PendingUploadCard({ upload, onRetry }: { upload: PendingUpload, onRetry: () => void }) {
+function PendingUploadCard({ upload, onRetry, onDismiss }: { upload: PendingUpload, onDismiss: () => void, onRetry: () => void }) {
   return (
     <article className="pending-card">
       <div className="pending-head"><span className="file-icon">{upload.ticket.kind === 'image' ? 'IMG' : fileExtension(upload.file.name)}</span><div><strong>{upload.file.name}</strong><span>{formatBytes(upload.file.size)}</span></div></div>
       <div className="upload-progress"><span style={{ width: `${upload.progress}%` }} /></div>
-      <div className="pending-state"><span>{upload.status === 'preparing' ? '准备缩略图…' : upload.status === 'uploading' ? `上传中 ${upload.progress}%` : upload.status === 'complete' ? '上传完成' : upload.error || '上传失败'}</span>{upload.status === 'failed' && <button type="button" onClick={onRetry}>重试</button>}</div>
+      <div className="pending-state"><span>{upload.status === 'preparing' ? '准备缩略图…' : upload.status === 'uploading' ? upload.progress === 100 ? '等待服务器确认' : `上传中 ${upload.progress}%` : upload.status === 'complete' ? '上传完成' : upload.error || '上传失败'}</span>{upload.status === 'failed' && <>{upload.canRetry !== false && <button type="button" onClick={onRetry}>重试</button>}<button type="button" onClick={onDismiss}>移除</button></>}</div>
     </article>
   )
 }

@@ -741,3 +741,37 @@ test('thumbnail recovers after reconnect and cleans up on unmount',async()=>{
   await act(async()=>{window.dispatchEvent(new Event('online'))})
   assert.equal(thumb()?.getAttribute('src'),'/api/v1/files/recover/thumbnail')
 })
+
+test('quick send: 413 without JSON only offers removal, transient errors allow retry', async () => {
+  await mount()
+  await mode(true)
+  const original = globalThis.XMLHttpRequest
+  let status = 413
+  routes['/api/v1/upload-batches'] = () => json({ uploads: [
+    { upload_id: 'test', upload_url: '/api/v1/uploads/test', kind: 'file' },
+  ] })
+  globalThis.XMLHttpRequest = class {
+    upload = {}
+    status = status
+    response = null
+    onload?: () => void
+    open() {}
+    setRequestHeader() {}
+    send() { this.onload?.() }
+  } as any
+  try {
+    for (status of [413, 503]) {
+      const paste = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(paste, 'clipboardData', {
+        value: { items: [], files: [new view.File(['demo'], 'test.mp4')] },
+      })
+      await act(async () => { input().dispatchEvent(paste) })
+      assert.match(host.textContent!, status === 413 ? /超过服务器上传限制/ : /服务器暂时不可用/)
+      assert.equal(!!host.querySelector('[aria-label="重试上传"]'), status === 503)
+      await click('移除失败任务')
+      assert.equal(host.querySelector('.task'), null)
+    }
+  } finally {
+    globalThis.XMLHttpRequest = original
+  }
+})

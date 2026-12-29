@@ -3,8 +3,8 @@
 <p align="center">自托管的跨设备时间线。在手机、Windows 和网页之间传文字、图片和文件。</p>
 
 <p align="center">
-  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.1"><img alt="Android 1.9.1" src="https://img.shields.io/badge/Android-1.9.1-1858D0?style=flat-square"></a>
-  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.3"><img alt="Windows 2.5.3" src="https://img.shields.io/badge/Windows-2.5.3-1858D0?style=flat-square"></a>
+  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.2"><img alt="Android 1.9.2" src="https://img.shields.io/badge/Android-1.9.2-1858D0?style=flat-square"></a>
+  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.4"><img alt="Windows 2.5.4" src="https://img.shields.io/badge/Windows-2.5.4-1858D0?style=flat-square"></a>
   <img alt="Android 6.0+" src="https://img.shields.io/badge/Android-6.0%2B-526273?style=flat-square">
   <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-526273?style=flat-square">
 </p>
@@ -24,13 +24,13 @@
 
 | 平台 | 安装包 | 适用设备 |
 | --- | --- | --- |
-| Android 1.9.1 | [ARM64 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.1/TransDot-v1.9.1-arm64-v8a.apk) · [通用 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.1/TransDot-v1.9.1-universal.apk) | Android 6.0 及以上。现代 ARM64 手机优先选 ARM64，不确定时用通用包 |
-| Windows 2.5.3 | [x64 安装程序](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v2.5.3/TransDot_2.5.3_x64-setup.exe) | Windows 10 / 11 x64，需要 WebView2 运行时 |
+| Android 1.9.2 | [ARM64 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.2/TransDot-v1.9.2-arm64-v8a.apk) · [通用 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.2/TransDot-v1.9.2-universal.apk) | Android 6.0 及以上。现代 ARM64 手机优先选 ARM64，不确定时用通用包 |
+| Windows 2.5.4 | [x64 安装程序](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v2.5.4/TransDot_2.5.4_x64-setup.exe) | Windows 10 / 11 x64，需要 WebView2 运行时 |
 | Web 与 Go | [部署说明](docs/USAGE.md) | 用 Docker Compose 部署，浏览器直接访问自己的 HTTPS 地址 |
 
 **已安装的用户**先备份并更新服务端，再刷新网页。Android 使用原签名覆盖安装，或在「设置」中检查更新。Windows 先完成传输、保存未发送的草稿，在托盘选「完全退出」，再安装到原目录。沿用原服务器和用户资料时，仍有效的配对与设置会保留。
 
-[Android 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.1) · [Windows 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.3)
+[Android 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.2) · [Windows 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.4)
 
 > [!IMPORTANT]
 > 常规升级使用 `sh docker/update.sh`，先确认宿主机上的改动已妥善保存。请勿运行 `docker compose down -v` 或 `sh docker/reset.sh RESET`，这些命令会删除数据卷。详见[备份与恢复](docker/README.md)。
@@ -147,6 +147,8 @@ curl --fail http://127.0.0.1:5757/healthz
 
 - 服务端使用 `transfer-assistant-data` 数据卷，对应容器 `/app/data`。请分别备份数据卷和 `.env`，避免公开设备凭据、消息、附件或备份中的令牌摘要。
 - 服务端默认限制为单文件 300 MiB、每批 500 MiB 且最多 20 个文件，文件池 1 GiB。图片和附件默认保留 30 天。
+- 使用 Nginx 或 OpenResty 时，在 TransDot 专属的 `server` 块中设置 `client_max_body_size 300m;`，检查配置后平滑重载。若小于 300 MiB 的文件也返回 HTTP 413，请检查反向代理和上游网关的请求体限制。
+- 上传进度到达 100% 后，客户端会等待服务器确认。若回执超时，请先查看记录，确认文件尚未送达再重试。Windows 和 Web 在连续 90 秒没有传输进度时中止上传，等待回执最多 120 秒。Android 分别对写入和读取设置 90 秒、120 秒的空闲超时。
 - Android 在后台会关闭时间线连接，回到前台时重新同步。应用关闭期间无法保证实时接收。
 
 <details>

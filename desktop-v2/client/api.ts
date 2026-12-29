@@ -119,7 +119,7 @@ const descriptions: Record<string, string> = {
 
 export function errorText(error: unknown) {
   if (error instanceof ApiError)
-    return descriptions[error.code] || (error.status >= 500 ? '服务器暂时不可用，请稍后重试。' : error.message)
+    return descriptions[error.code] || (error.status === 413 ? '超过服务器上传限制（413），请缩小文件。' : error.status >= 500 ? '服务器暂时不可用，请稍后重试。' : error.message)
   if (error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError'))
     return '连接超时或网络不可用。'
   return error instanceof Error ? error.message : '操作失败，请重试。'

@@ -283,6 +283,33 @@ class TimelineViewModelTest {
     }
 
     @Test
+    fun onlyOversizedFilesLoseRetryWhenPreflightRejectsWholeBatch() = runTest(dispatcher.scheduler) {
+        val repo = RetryTimelineRepository(sizes = listOf(123L, 314_572_801L, 314_572_800L))
+        val vm = TimelineViewModel(repo, FakeSessionStore())
+        vm.uploadFiles(listOf(Uri.EMPTY, Uri.EMPTY, Uri.EMPTY))
+        dispatcher.scheduler.advanceUntilIdle()
+        val state = vm.uiState.value
+        assertEquals(listOf(true, false, true), state.uploads.map { it.canRetry })
+        assertEquals(2, state.retryUploadUris.size)
+        assertTrue(state.uploads[1].error.orEmpty().contains("300 MiB"))
+    }
+
+    @Test
+    fun oversizedUploadCanBeDismissedWithoutBlockingQueuedItems() = runTest(dispatcher.scheduler) {
+        val repo = RetryTimelineRepository(TimelineFailure.Invalid("413", canRetry = false))
+        val vm = TimelineViewModel(repo, FakeSessionStore())
+        vm.uploadFiles(listOf(Uri.EMPTY, Uri.EMPTY, Uri.EMPTY))
+        dispatcher.scheduler.advanceUntilIdle()
+        val (failed, waiting) = vm.uiState.value.uploads
+        assertFalse(failed.canRetry)
+        assertTrue(waiting.canRetry)
+        vm.retryUpload(failed.uploadId)
+        vm.dismissUpload(failed.uploadId)
+        assertEquals(listOf(waiting), vm.uiState.value.uploads)
+        assertEquals(listOf(3), repo.uploadBatchSizes)
+    }
+
+    @Test
     fun failureOnlyKeepsUnsentItemsAndMarksInterruptedCardsAsFailed() = runTest(dispatcher.scheduler) {
         val repository = RetryTimelineRepository()
         val vm = TimelineViewModel(repository, FakeSessionStore())
@@ -430,7 +457,10 @@ class TimelineViewModelTest {
         }
     }
 
-    private class RetryTimelineRepository : TimelineRepository {
+    private class RetryTimelineRepository(
+        val rejection: TimelineFailure = TimelineFailure.Server("服务器请求失败（HTTP 403）。"),
+        val sizes: List<Long> = emptyList(),
+    ) : TimelineRepository {
         val uploadBatchSizes = mutableListOf<Int>()
         var lastProgress: ((UploadProgress) -> Unit)? = null
 
@@ -444,10 +474,16 @@ class TimelineViewModelTest {
         override suspend fun upload(session: StoredSession, uris: List<Uri>, progress: (UploadProgress) -> Unit): List<TimelineMessage> {
             uploadBatchSizes += uris.size
             lastProgress = progress
+            if (sizes.isNotEmpty()) {
+                sizes.forEachIndexed { index, size ->
+                    progress(UploadProgress("id-$index", "file", 0, size, "queued", sourceIndex = index))
+                }
+                throw TimelineFailure.Invalid("单个文件不能超过 300 MiB。", canRetry = false)
+            }
             progress(UploadProgress("upload-1", "first", 1, 1, "complete", sourceUri = uris.first(), sourceIndex = 0))
             if (uploadBatchSizes.size == 1) {
                 progress(UploadProgress("upload-2", "示例.html", 1, 1, "uploading", sourceUri = uris[1], sourceIndex = 1))
-                throw TimelineFailure.Server("服务器请求失败（HTTP 403）。")
+                throw rejection
             }
             return emptyList()
         }

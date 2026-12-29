@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent } from 'react'
 import { fileFingerprint, partitionRepeatedFiles } from './transferTools'
-import { ApiError, request, type ErrorEnvelope } from './api'
-import { prepareUpload } from './uploadBody'
+import { ApiError, request } from './api'
+import { uploadBinary, canRetryUpload, oversized } from './uploadBinary'
 import { createThumbnail } from './thumbnail'
 import type { TimelineMessage } from './messages'
 
@@ -33,52 +33,22 @@ export type PendingUpload = {
   progress: number
   status: 'preparing' | 'uploading' | 'failed' | 'complete'
   error?: string
+  canRetry?: boolean
 }
 
-function uploadBinary<T>(path: string, body: Blob, contentType: string, signal: AbortSignal, onProgress?: (progress: number) => void, format?: UploadTicket['upload_format']): Promise<T> {
-  return new Promise((resolve, reject) => {
-    signal.throwIfAborted()
-    const xhr = new XMLHttpRequest()
-    xhr.open('PUT', path)
-    xhr.responseType = 'json'
-    xhr.withCredentials = true
-    xhr.setRequestHeader('Accept', 'application/json')
-    const payload = prepareUpload(body, contentType, format, (key, value) => xhr.setRequestHeader(key, value))
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) onProgress?.(Math.round((event.loaded / event.total) * 100))
-    }
-    xhr.onerror = () => reject(new ApiError('网络连接中断。', 0, 'NETWORK_ERROR'))
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve(xhr.response as T)
-        return
-      }
-      const envelope = (xhr.response || {}) as ErrorEnvelope
-      const fallback = xhr.status === 403 ? '上传被拒绝（403），请检查服务器的文件上传策略。' : `上传失败（HTTP ${xhr.status}）`
-      reject(new ApiError(envelope.error?.message || fallback, xhr.status, envelope.error?.code))
-    }
-    const cancel = () => xhr.abort()
-    xhr.onabort = () => reject(new DOMException('上传已取消', 'AbortError'))
-    xhr.onloadend = () => signal.removeEventListener('abort', cancel)
-    signal.addEventListener('abort', cancel, { once: true })
-    try { xhr.send(payload) } catch (error) {
-      signal.removeEventListener('abort', cancel)
-      reject(error)
-    }
-  })
-}
+const uploadFailure = (status: number, code: string, message: string) => new ApiError(message, status, code)
 
 function uploadErrorMessage(error: unknown) {
   if (!(error instanceof ApiError)) return error instanceof Error ? error.message : '上传失败。'
   const localized: Record<string, string> = {
-    FILE_TOO_LARGE: '单个文件不能超过 300 MB。',
-    BATCH_TOO_LARGE: '单批文件不能超过 500 MB。',
+    FILE_TOO_LARGE: '单个文件不能超过 300 MiB。',
+    BATCH_TOO_LARGE: '单批文件不能超过 500 MiB。',
     TOO_MANY_FILES: '一次最多选择 20 个文件。',
     INSUFFICIENT_STORAGE: '服务器文件池已满。已有文件会保留到期，请删除不需要的内容或联系管理员扩容。',
     UPLOAD_EXPIRED: '上传会话已过期，请重新选择文件。',
     UPLOAD_INCOMPLETE: '文件上传不完整，请重试。',
   }
-  return error.code && localized[error.code] ? localized[error.code] : error.message
+  return error.code && localized[error.code] ? localized[error.code] : error.status === 413 ? oversized : error.message
 }
 
 function isPreviewableImage(file: File) {
@@ -126,7 +96,7 @@ export function useUploads(
 
   const performUpload = useCallback(async (pending: PendingUpload) => {
     const owner = lifetime.current
-    if (!owner || owner.controller.signal.aborted || owner.running.has(pending.id)) return
+    if (pending.canRetry === false || !owner || owner.controller.signal.aborted || owner.running.has(pending.id)) return
     const { signal } = owner.controller
     owner.running.add(pending.id)
     if (pending.status === 'failed') registerFileFingerprint(pending.file)
@@ -134,14 +104,14 @@ export function useUploads(
     try {
       if (pending.ticket.kind === 'image' && pending.ticket.thumbnail_upload_url) {
         const thumbnail = await createThumbnail(pending.file)
-        await uploadBinary<void>(pending.ticket.thumbnail_upload_url, thumbnail, 'image/jpeg', signal)
+        await uploadBinary<void>(pending.ticket.thumbnail_upload_url, thumbnail, 'image/jpeg', signal, uploadFailure)
       }
       updatePending(pending.id, { status: 'uploading' })
       const created = await uploadBinary<TimelineMessage>(
         pending.ticket.upload_url,
         pending.file,
         pending.file.type || 'application/octet-stream',
-        signal,
+        signal, uploadFailure,
         (progress) => updatePending(pending.id, { progress }),
         pending.ticket.upload_format,
       )
@@ -158,7 +128,8 @@ export function useUploads(
       if (signal.aborted) return
       unregisterFileFingerprint(pending.file)
       if (handleAuthError(error)) { owner.controller.abort(); return }
-      updatePending(pending.id, { status: 'failed', error: uploadErrorMessage(error) })
+      updatePending(pending.id, { status: 'failed', error: uploadErrorMessage(error),
+        canRetry: !(error instanceof ApiError) || canRetryUpload(error.status, error.code) })
     } finally {
       owner.running.delete(pending.id)
     }
@@ -174,11 +145,11 @@ export function useUploads(
       return
     }
     if (files.some((file) => file.size > 300 * 1024 * 1024)) {
-      setErrorMessage('单个文件不能超过 300 MB。')
+      setErrorMessage('单个文件不能超过 300 MiB。')
       return
     }
     if (files.reduce((total, file) => total + file.size, 0) > 500 * 1024 * 1024) {
-      setErrorMessage('单批文件不能超过 500 MB。')
+      setErrorMessage('单批文件不能超过 500 MiB。')
       return
     }
     setErrorMessage('')
@@ -234,5 +205,6 @@ export function useUploads(
     void uploadSelectedFiles(partition.fresh)
   }
 
-  return { pendingUploads, performUpload, uploadSelectedFiles, handlePaste, handleFileInput, pasteDuplicates, setPasteDuplicates }
+  const dismissUpload = (id: string) => setPendingUploads(items => items.filter(item => item.id !== id || item.status !== 'failed'))
+  return { pendingUploads, dismissUpload, performUpload, uploadSelectedFiles, handlePaste, handleFileInput, pasteDuplicates, setPasteDuplicates }
 }

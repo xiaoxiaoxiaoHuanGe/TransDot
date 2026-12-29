@@ -1,10 +1,10 @@
-# TransDot Desktop 2.5.3
+# TransDot Desktop 2.5.4
 
 Windows 10/11 x64 客户端。常用功能放在一个窄窗口中。全局快捷键在同一窗口内切换到快发模式，保留草稿、登录和实时连接。长列表只渲染当前可见区域及邻近的记录。
 
 ## 开始使用
 
-1. 从 [Windows 正式版](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.3) 下载安装包。升级前完成传输并保存未发出的文字，再从托盘选「完全退出」，安装到原目录。
+1. 从 [Windows 正式版](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.4) 下载安装包。升级前完成传输并保存未发出的文字，再从托盘选「完全退出」，安装到原目录。
 2. 输入自己的 HTTPS 服务器地址，例如 `https://example.com:9004`。不需要填写路径。已配对的电脑会复用仍然有效的登录资料。
 3. 在 Android「添加浏览器」中扫描桌面二维码，或输入六位码。公用设备默认临时授权一小时，配合 Android 1.7.0 和新版服务端也可选两小时或三小时，自己的电脑可以选择长期信任。授权策略和历史权限由服务端管理。
 

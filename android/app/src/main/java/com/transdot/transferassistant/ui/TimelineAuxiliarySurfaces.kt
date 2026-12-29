@@ -170,7 +170,7 @@ internal fun AttachmentSheet(onDismiss: () -> Unit, onPhotos: () -> Unit, onFile
             AttachmentOption(
                 iconRes = R.drawable.ic_file,
                 title = "文件",
-                description = "单个 300 MB · 单批 500 MB",
+                description = "单个 300 MiB · 单批 500 MiB",
                 onClick = onFiles,
             )
             Spacer(Modifier.height(AppSpacing.small))

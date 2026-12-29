@@ -33,8 +33,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+internal const val MAX_UPLOAD_BYTES = 300L * 1024 * 1024
+
 internal fun Request.Builder.putAttachment(body: RequestBody, format: String, filename: String): Request.Builder {
-    if (format != "multipart") return put(body)
+    if (format != "multipart" || body.contentLength() > MAX_UPLOAD_BYTES - 16_384L) return put(body)
     val form = MultipartBody.Builder()
         .setType(MultipartBody.FORM)
         .addFormDataPart("file", filename, body)
@@ -80,6 +82,7 @@ data class UploadProgress(
     val error: String? = null,
     val sourceUri: Uri? = null,
     val sourceIndex: Int? = null,
+    val canRetry: Boolean = true,
 )
 
 sealed interface TimelineEvent {
@@ -96,7 +99,7 @@ sealed interface TimelineEvent {
 sealed class TimelineFailure(message: String, cause: Throwable? = null) : Exception(message, cause) {
     class Conflict : TimelineFailure("这条消息已被另一端修改，已重新同步；请取消编辑后重新打开。")
     class Unauthorized : TimelineFailure("Android Master 凭据已失效。")
-    class Invalid(message: String) : TimelineFailure(message)
+    class Invalid(message: String, val canRetry: Boolean = true) : TimelineFailure(message)
     class NotFound : TimelineFailure("消息或文件已不存在。")
     class Network(cause: Throwable) : TimelineFailure("无法连接服务器，请检查网络。", cause)
     class Server(message: String, cause: Throwable? = null) : TimelineFailure(message, cause)
@@ -135,6 +138,12 @@ class NetworkTimelineRepository(
         .pingInterval(30, TimeUnit.SECONDS)
         .build(),
 ) : TimelineRepository {
+    // Socket inactivity, not total upload duration. Keep download timeouts independent.
+    private val uploadClient = client.newBuilder()
+        .writeTimeout(90, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .build()
+
     override suspend fun list(session: StoredSession, before: String?): MessagePage = withContext(Dispatchers.IO) {
         val suffix = before?.takeIf(String::isNotBlank)?.let { "&before=${urlEncode(it)}" }.orEmpty()
         val json = parseObject(execute(session, "/api/v1/messages?limit=50$suffix").body)
@@ -172,8 +181,8 @@ class NetworkTimelineRepository(
         sources.forEachIndexed { index, source ->
             progress(UploadProgress("queued-$index", source.filename, 0, source.size, "queued", sourceUri = source.uri, sourceIndex = index))
         }
-        if (sources.any { it.size > MAX_FILE_BYTES }) throw TimelineFailure.Invalid("单个文件不能超过 300 MB。")
-        if (sources.sumOf(Source::size) > MAX_BATCH_BYTES) throw TimelineFailure.Invalid("单批文件不能超过 500 MB。")
+        if (sources.any { it.size > MAX_UPLOAD_BYTES }) throw TimelineFailure.Invalid("单个文件不能超过 300 MiB。", canRetry = false)
+        if (sources.sumOf(Source::size) > MAX_BATCH_BYTES) throw TimelineFailure.Invalid("单批文件不能超过 500 MiB。")
 
         val items = JSONArray()
         sources.forEach { source ->
@@ -276,7 +285,7 @@ class NetworkTimelineRepository(
     ): String {
         try {
             val request = authorizedRequest(session, path).putAttachment(body, format, filename).build()
-            client.newCall(request).execute().use { response ->
+            uploadClient.newCall(request).execute().use { response ->
                 if (response.code == 403 && response.body.contentType()?.subtype != "json") {
                     throw TimelineFailure.Server("服务器拒绝上传（403）。可移除任务或使用局域网快传。")
                 }
@@ -285,6 +294,9 @@ class NetworkTimelineRepository(
                 return contents
             }
         } catch (failure: TimelineFailure) { throw failure }
+        catch (failure: java.net.SocketTimeoutException) {
+            throw TimelineFailure.Server("上传超时，请先检查是否已发送。", failure)
+        }
         catch (failure: IOException) { throw TimelineFailure.Network(failure) }
     }
 
@@ -327,13 +339,16 @@ class NetworkTimelineRepository(
 
     private fun mapFailure(status: Int, body: String): TimelineFailure {
         val error = runCatching { JSONObject(body).optJSONObject("error") }.getOrNull()
+        if (status == 413 && error?.optString("code") !in setOf("BATCH_TOO_LARGE", "TEXT_TOO_LARGE", "FILE_TOO_LARGE")) {
+            return TimelineFailure.Invalid("超过服务器上传限制（413），请缩小文件。", canRetry = false)
+        }
         return when (val code = error?.optString("code")) {
             "UNAUTHORIZED", "DEVICE_REVOKED" -> TimelineFailure.Unauthorized()
             "MESSAGE_NOT_FOUND", "FILE_NOT_FOUND", "FILE_EXPIRED" -> TimelineFailure.NotFound()
             "MESSAGE_CONFLICT" -> TimelineFailure.Conflict()
             "NOT_FOUND" -> TimelineFailure.Invalid("当前服务器不支持此功能，请更新服务器。")
-            "FILE_TOO_LARGE" -> TimelineFailure.Invalid("单个文件不能超过 300 MB。")
-            "BATCH_TOO_LARGE" -> TimelineFailure.Invalid("单批文件不能超过 500 MB。")
+            "FILE_TOO_LARGE" -> TimelineFailure.Invalid("单个文件不能超过 300 MiB。", canRetry = false)
+            "BATCH_TOO_LARGE" -> TimelineFailure.Invalid("单批文件不能超过 500 MiB。")
             "TOO_MANY_FILES" -> TimelineFailure.Invalid("一次最多选择 20 个文件。")
             "INSUFFICIENT_STORAGE" -> TimelineFailure.Invalid("服务器文件池已满。已有文件会保留到期，请删除不需要的内容或联系管理员扩容。")
             "TEXT_EMPTY", "TEXT_TOO_LARGE", "TEXT_INVALID_UTF8", "SEARCH_INVALID", "UPLOAD_INCOMPLETE", "UPLOAD_EXPIRED" ->
@@ -498,7 +513,6 @@ class NetworkTimelineRepository(
     private companion object {
         const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
         const val MAX_BATCH_ITEMS = 20
-        const val MAX_FILE_BYTES = 314_572_800L
         const val MAX_BATCH_BYTES = 524_288_000L
         const val NORMAL_CLOSURE = 1000
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
