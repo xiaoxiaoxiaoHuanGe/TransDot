@@ -1,5 +1,6 @@
 package com.transdot.transferassistant.ui
 
+import com.transdot.transferassistant.data.imageSaveName
 import com.transdot.transferassistant.lan.LAN_CHUNK_BYTES
 import com.transdot.transferassistant.lan.MAX_LAN_FILES
 import com.transdot.transferassistant.lan.LanChannelMessage
@@ -11,6 +12,7 @@ import com.transdot.transferassistant.lan.LanProtocol
 import com.transdot.transferassistant.lan.LanTransferPeer
 import com.transdot.transferassistant.lan.sanitizeLanFilename
 import java.io.InputStream
+import java.time.Instant
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -279,7 +281,9 @@ class LanTransferViewModel(
             peer.sendControl(LanControlFrame.FileReject(offer.fileId, "LAN_TRANSFER_BUSY"))
             return
         }
-        val safeName = sanitizeLanFilename(offer.name)
+        val safeName = imageSaveName(sanitizeLanFilename(offer.name), offer.mime, offer.fileId) {
+            Instant.ofEpochMilli(now())
+        }
         val item = LanTransferItem(
             id = offer.fileId, name = safeName, mime = offer.mime, size = offer.size,
             direction = LanTransferDirection.Receiving, status = LanTransferStatus.Transferring,

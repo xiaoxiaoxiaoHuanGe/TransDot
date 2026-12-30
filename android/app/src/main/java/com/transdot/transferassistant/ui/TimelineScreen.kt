@@ -119,6 +119,7 @@ import com.transdot.transferassistant.data.SaveLocationChoice
 import com.transdot.transferassistant.data.ServerProfileDisplayStatus
 import com.transdot.transferassistant.data.ServerProfileSummary
 import com.transdot.transferassistant.data.TimelineMessage
+import com.transdot.transferassistant.data.fileForDownload
 import com.transdot.transferassistant.data.UploadProgress
 import com.transdot.transferassistant.data.activeServerStatusLines
 import com.transdot.transferassistant.data.availableSaveLocationChoices
@@ -270,7 +271,7 @@ fun TimelineScreen(
     LaunchedEffect(state.saveRequest) {
         val request = state.saveRequest ?: return@LaunchedEffect
         if (pickerOpen) return@LaunchedEffect
-        val file = request.message.file ?: return@LaunchedEffect
+        val file = request.message.fileForDownload ?: return@LaunchedEffect
         if (request.invalidFolder) {
             onDefaultSaveTreeChanged(null)
             showActionNotice("默认目录不可用，请重新选择保存位置")

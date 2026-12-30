@@ -3,7 +3,7 @@
 <p align="center">自托管的跨设备时间线。在手机、Windows 和网页之间传文字、图片和文件。</p>
 
 <p align="center">
-  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.3"><img alt="Android 1.9.3" src="https://img.shields.io/badge/Android-1.9.3-1858D0?style=flat-square"></a>
+  <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.4"><img alt="Android 1.9.4" src="https://img.shields.io/badge/Android-1.9.4-1858D0?style=flat-square"></a>
   <a href="https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.5"><img alt="Windows 2.5.5" src="https://img.shields.io/badge/Windows-2.5.5-1858D0?style=flat-square"></a>
   <img alt="Android 6.0+" src="https://img.shields.io/badge/Android-6.0%2B-526273?style=flat-square">
   <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-526273?style=flat-square">
@@ -24,7 +24,7 @@
 
 | 平台 | 安装包 | 适用设备 |
 | --- | --- | --- |
-| Android 1.9.3 | [ARM64 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.3/TransDot-v1.9.3-arm64-v8a.apk) · [通用 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.3/TransDot-v1.9.3-universal.apk) | Android 6.0 及以上。现代 ARM64 手机优先选 ARM64，不确定时用通用包 |
+| Android 1.9.4 | [ARM64 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.4/TransDot-v1.9.4-arm64-v8a.apk) · [通用 APK](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v1.9.4/TransDot-v1.9.4-universal.apk) | Android 6.0 及以上。现代 ARM64 手机优先选 ARM64，不确定时用通用包 |
 | Windows 2.5.5 | [x64 安装程序](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/download/v2.5.5/TransDot_2.5.5_x64-setup.exe) | Windows 10 / 11 x64，需要 WebView2 运行时 |
 | Web 与 Go | [部署说明](docs/USAGE.md) | 用 Docker Compose 部署，浏览器直接访问自己的 HTTPS 地址 |
 
@@ -38,7 +38,7 @@ Android 和 Windows 通常每 24 小时自动检查一次，失败后逐步延�
 
 自行部署时，先备份并更新服务端，再刷新网页或升级客户端。沿用原服务器和用户资料可保留有效的配对和设置。维护者可查看[双源发布与恢复步骤](updates/OPERATIONS.md)。
 
-[Android 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.3) · [Windows 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.5)
+[Android 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v1.9.4) · [Windows 发行说明与 SHA-256](https://github.com/xiaoxiaoxiaoHuanGe/TransDot/releases/tag/v2.5.5)
 
 > [!IMPORTANT]
 > 常规升级使用 `sh docker/update.sh`，先确认宿主机上的改动已妥善保存。请勿运行 `docker compose down -v` 或 `sh docker/reset.sh RESET`，这些命令会删除数据卷。详见[备份与恢复](docker/README.md)。
@@ -116,6 +116,7 @@ curl --fail http://127.0.0.1:5757/healthz
 | 批量发送 | 网页支持选择、拖放和粘贴文件。Android 可一次选择多个文件 |
 | Android 上传失败 | 「重试」只重发该项。「移除」清除本地任务，手机原文件和已发送消息保留 |
 | Android 下载 | 可设置默认目录。遇到同名文件可打开已有文件、另存一份或取消，另存时自动编号 |
+| Android 图片命名 | 下载或通过局域网接收 `image.png`、`image (1).jpg` 等通用名图片时，自动改用 `TransDot_日期_时间_短编号` 并保留扩展名。聊天图片按发送时间，局域网图片按接收时间，均使用 UTC。其他原名和已保存的文件保持不变 |
 | Android 取消下载 | 文件和原图均支持取消。应用尝试移除本次未完成的文件，清理失败时会提示检查保存目录 |
 | 三端图片缩略图 | 长截图、宽图中间留白时，预览会尽量显示有内容的区域。内容分散在两端时，会优先显示全图。点开可查看大图 |
 | Web 图片预览 | 「查看原图」按 100% 显示，点「适应窗口」或按 `Esc` 还原。可按原文件名下载，确认删除会同步移除原件 |

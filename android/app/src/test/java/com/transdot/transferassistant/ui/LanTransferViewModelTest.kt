@@ -118,6 +118,24 @@ class LanTransferViewModelTest {
     }
 
     @Test
+    fun sameSecondClipboardImagesUseDistinctNamesInStorageAndProgress() = runTest {
+        val peer = FakeTransferPeer().apply { state.value = LanPeerState.Connected }
+        val files = FakeFileAccess()
+        val model = model(peer, files, FakeForegroundController())
+        val ids = listOf("12345678-1234-4567-abcd-111111111111", "abcd5678-1234-4567-abcd-111111111111")
+        for (id in ids) {
+            val bytes = id.toByteArray()
+            peer.emit(LanControlFrame.FileOffer(id, "image.png", "image/png", bytes.size.toLong()))
+            peer.emitBinary(bytes)
+            peer.emit(LanControlFrame.FileComplete(id, com.transdot.transferassistant.lan.sha256Hex(bytes)))
+            advanceUntilIdle()
+        }
+        val expected = listOf("TransDot_19700101_000001_12345678.png", "TransDot_19700101_000001_abcd5678.png")
+        assertEquals(expected, files.completed.map { it.first })
+        assertEquals(expected, model.uiState.value.items.map { it.name })
+    }
+
+    @Test
     fun automaticallyReceivesAndVerifiesAnIncomingFile() = runTest {
         val peer = FakeTransferPeer().apply { state.value = LanPeerState.Connected }
         val files = FakeFileAccess()
