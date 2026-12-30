@@ -36,6 +36,31 @@ class DownloadDestinationTest {
     )
 
     @Test
+    fun clipboardPicturesInOneSecondSaveSeparatelyAndRetryFindsTheRightFile() = withFolder { manager, folder ->
+        fun picture(id: String) = requireNotNull(TimelineMessage(
+            id, "image", null, "device", "windows", null, "2026-12-30T09:35:17.123Z", null,
+            attachment.copy(id = id, originalFilename = "image.png", mimeType = "image/png"),
+        ).fileForDownload)
+
+        val old = folder.seed("image.png", "previous")
+        val first = picture("aa12bc34-2584-4a89-a1a1-be061e321abc")
+        val second = picture("bb12bc34-2584-4a89-a1a1-be061e321abc")
+        val a = (manager.prepare(first, "owner", false) as DownloadPlan.New).document
+        folder.write(a.uri, "first")
+        val b = (manager.prepare(second, "owner", false) as DownloadPlan.New).document
+        folder.write(b.uri, "second")
+        assertEquals("TransDot_20261230_093517_aa12bc34.png", a.name)
+        assertEquals("TransDot_20261230_093517_bb12bc34.png", b.name)
+        val retry = manager.prepare(first, "owner", false) as DownloadPlan.Existing
+        assertEquals(a.uri, retry.document.uri)
+        val copy = (manager.prepare(first, "owner", true) as DownloadPlan.New).document
+        assertEquals("TransDot_20261230_093517_aa12bc34 (1).png", copy.name)
+        assertEquals("first", folder.read(a.uri))
+        assertEquals("second", folder.read(b.uri))
+        assertEquals("previous", folder.read(old))
+    }
+
+    @Test
     fun detectsExistingFileBeforeCreatingAnything() = withFolder { manager, folder ->
         val uri = folder.seed("资料.txt", "original")
         val existing = manager.prepare(attachment, "owner", false) as DownloadPlan.Existing

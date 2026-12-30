@@ -16,6 +16,7 @@ import com.transdot.transferassistant.data.StoredSession
 import com.transdot.transferassistant.data.TimelineEvent
 import com.transdot.transferassistant.data.TimelineFailure
 import com.transdot.transferassistant.data.TimelineMessage
+import com.transdot.transferassistant.data.fileForDownload
 import com.transdot.transferassistant.data.TimelineRealtimeListener
 import com.transdot.transferassistant.data.TimelineRepository
 import com.transdot.transferassistant.data.TransferNotifier
@@ -276,7 +277,7 @@ class TimelineViewModel(
     private fun startDownload(message: TimelineMessage, saveCopy: Boolean, picked: Uri? = null) {
         val activeSession = session ?: return
         val store = destinations ?: return
-        val file = message.file ?: return
+        val file = message.fileForDownload ?: return
         val state = mutableUiState.value
         if (state.downloadMessageId != null || state.credentialInvalid || file.status != "available") return
         // Reserve the slot before asking the document provider to create anything.
